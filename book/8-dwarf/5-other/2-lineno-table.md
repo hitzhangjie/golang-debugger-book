@@ -168,9 +168,9 @@ adjusted opcode = opcode - opcode_base
 operation advance = adjusted opcode / line_range
 line increment = line_base + (adjusted opcode % line_range)
 
-new address = address +
+new address = address + 
 			minimum_instruction_length *
-			((op_index + operation advance) / maximum_operations_per_instruction)
+			((op_index + operation advance)/maximum_operations_per_instruction) 
 
 new op_index = (op_index + operation advance) % maximum_operations_per_instruction
 ```
