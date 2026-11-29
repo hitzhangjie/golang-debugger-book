@@ -118,17 +118,17 @@ DWARF v4 的行号状态机有下列寄存器（DWARF v4 的 6.2.2 节）。`add
 
 #### 行号程序头
 
-行号信息怎样编码最省空间，和目标机器的指令长度、是否做指令调度有关。每个编译单元的行号程序前面有一个头部，调试器靠它解码并执行后面的字节码（6.2.4）。DWARF v4 的头部按下列顺序排列。v2 的长度字段名叫 `total_length`，头部长度字段名叫 `prologue_length`。`maximum_operations_per_instruction` 从 v4 起列入头部。
+行号信息怎样编码最省空间，和目标机器的指令长度、是否做指令调度有关。每个编译单元的行号程序前面有一个头部，调试器靠它解码并执行后面的字节码。DWARF v4 的头部按下列顺序排列（DWARF v4 的 6.2.4 节）。
 
 - `unit_length`（initial length）：本编译单元行号信息的字节数，不包含这个字段自身（7.2.2）。
 - `version`（`uhalf`）：行号信息的版本号。DWARF v4 规定为 4。
 - `header_length`：从本字段结束处到行号程序第一个字节的字节数。32 位 DWARF 格式中是 4 字节无符号整数，64 位 DWARF 格式中是 8 字节无符号整数（7.4）。
 - `minimum_instruction_length`（`ubyte`）：目标机器指令的最小字节长度。修改 `address` 和 `op_index` 时，与 `maximum_operations_per_instruction` 一起参与计算。
-- `maximum_operations_per_instruction`（`ubyte`）：一条指令里最多能编码多少个操作。非 VLIW 架构上此字段为 1，`op_index` 恒为 0。这是 v4 才有的字段。
+- `maximum_operations_per_instruction`（`ubyte`）：一条指令里最多能编码多少个操作。非 VLIW 架构上此字段为 1，`op_index` 恒为 0。
 - `default_is_stmt`（`ubyte`）：`is_stmt` 的初值。指令按源码顺序生成时，传统做法是把它设为 true，并且在行号程序中不再修改 `is_stmt`；这样行号表里每一行都是该行源码的建议断点。优化代码可以让同一行号对应行号表中的多行，其中至少一行是建议断点。标成建议断点的可以只有一行，也可以有多行，由 `DW_LNS_negate_stmt` 翻转 `is_stmt`。
 - `line_base`（`sbyte`）：特殊操作码能表示的最小行号增量。
 - `line_range`（`ubyte`）：特殊操作码能表示的行号增量个数。可表示的行号增量是闭区间 `[line_base, line_base + line_range - 1]`。
-- `opcode_base`（`ubyte`）：第一个特殊操作码的编号。它的常见值比该版本最高标准操作码大 1：v2 的最高标准操作码是 9，常见值是 10；v3 和 v4 的最高标准操作码是 12，常见值是 13。若 `opcode_base` 小于这个常见值，编号大于等于 `opcode_base` 的标准操作码在本编译单元中不使用，这些编码当作特殊操作码。若 `opcode_base` 大于这个常见值，最高标准操作码与第一个特殊操作码之间的编号（两端都不包括）留给厂商扩展。
+- `opcode_base`（`ubyte`）：第一个特殊操作码的编号。DWARF v4 的最高标准操作码是 12，所以这个字段的常见值是 13。若 `opcode_base` 小于 13，编号大于等于 `opcode_base` 的标准操作码在本编译单元中不使用，这些编码当作特殊操作码。若 `opcode_base` 大于 13，12 与第一个特殊操作码之间的编号（两端都不包括）留给厂商扩展。
 - `standard_opcode_lengths`（`ubyte` 数组）：每个标准操作码的 LEB128 操作数个数。数组第一项对应操作码 1，最后一项对应操作码 `opcode_base - 1`。
 - `include_directories`（路径名序列）：查找被包含文件时搜索过的路径，以一个空字节结束。编译发生时的当前目录是目录编号 0，不写入这个序列。
 - `file_names`（文件项序列）：本行号信息用到的源文件。文件编号从 1 起，按出现顺序分配，`file` 寄存器保存的是这个编号。其中有一项的路径与编译单元 DIE 的 `DW_AT_name` 相同，那一项是主源文件。
