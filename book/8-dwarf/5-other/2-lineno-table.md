@@ -137,15 +137,15 @@ DWARF v4 的行号状态机有下列寄存器（DWARF v4 的 6.2.2 节）。`add
 
 行号程序要为编译单元建立一张行号表，用来表示该编译单元生成的目标机器指令与源码位置的对应关系。一个编译单元可以包含多条 sequence。同一条 sequence 内，操作指针不会减小；行号可以减小，流水线调度或其他优化都会把后面的指令排到更早的源码行上（6.2.5）。
 
-DWARF v4 的每条特殊操作码对状态机依次做七件事（6.2.5.1）：
+DWARF v4 的每条特殊操作码对状态机依次做七件事（DWARF v4 的 6.2.5.1 节）：
 
-1. 给 `line` 加上一个有符号增量；
-2. 按下面的公式增加 `address` 和 `op_index`；
-3. 用**此时**的寄存器值向行号表录入一行；
-4. 把 `basic_block` 置为 false；
-5. 把 `prologue_end` 置为 false；
-6. 把 `epilogue_begin` 置为 false；
-7. 把 `discriminator` 置为 0。
+1. 给行寄存器 `line` 增加一个有符号数值；
+2. 通过增加 `address` 和 `op_index` 寄存器的值来更新操作指针；
+3. 根据此时各寄存器的值，向行号表录入一行；
+4. 将 `basic_block` 寄存器置为 false；
+5. 将 `prologue_end` 寄存器置为 false；
+6. 将 `epilogue_begin` 寄存器置为 false；
+7. 将 `discriminator` 寄存器置为 0。
 
 录入发生在清零之前。被录入的那一行仍带着清零前的 `basic_block`、`prologue_end`、`epilogue_begin` 和 `discriminator`；清零只影响后面的指令。`file`、`column`、`is_stmt`、`isa`、`end_sequence` 不被特殊操作码修改。
 
