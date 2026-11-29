@@ -35,7 +35,7 @@ DWARF 使用 **调试信息条目 (DIE, Debugging Information Entry)** 来表示
 
    其中几个标志对调试器尤其重要：
 
-   - `prologue_end` / `epilogue_begin`（DWARF v3 引入）：标记函数序言结束、函数后记（epilogue）开始的位置。调试器据此把函数入口断点设在序言之后，避免在栈帧尚未建立时就中断；`epilogue_begin` 则用于设置函数退出断点。行号表只记录源码位置与指令地址的对应，不包含调用边，不能用来绘制 callgraph。
+   - `prologue_end` / `epilogue_begin`（DWARF v3 引入）：标记函数序言结束、函数后记（epilogue）开始的位置。调试器据此把函数入口断点设在序言之后，避免在栈帧尚未建立时就中断；`epilogue_begin` 则用于设置函数退出断点。
    - `is_stmt`：标记“推荐的断点位置”，通常对应一条语句的起始指令。但一行源码可能对应多条指令，也可能出现多条记录（例如同一行有多个语句，或优化后同一行的代码被拆分到多个位置）；调试器应优先选择带 `is_stmt` 的记录，而不是无条件取该行的第一条指令。
 
 2. **调用帧信息 (CFI, Call Frame Information):** 描述“在某个指令地址处，如何计算当前帧的 CFA（Canonical Frame Address，规范帧地址）、以及如何恢复各个寄存器（包括返回地址）”，从而支持调试器从当前寄存器现场逐帧虚拟展开调用栈。CFI 给出的是一组按地址区间生效的规则（rule），不是运行时寄存器值的快照：例如 CFA 由某个寄存器加偏移算出，返回地址、被调用者保存（callee-saved）寄存器分别位于 CFA 附近的哪个位置，或者存放在哪个寄存器里。调试器把 PC 代入规则，就能恢复调用者的栈指针 SP、帧指针 FP 和返回地址，展开到任意一层栈帧。CFI 通常存放在 `.debug_frame` 中，由 CIE（Common Information Entry）和若干 FDE（Frame Description Entry）组成（详见 8.5.3）。
