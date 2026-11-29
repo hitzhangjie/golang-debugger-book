@@ -59,7 +59,7 @@ Figure 2a 定义类型 int 在32位处理器上是4字节有符号数, 图 2b �
 
 <img alt="basetype" src="assets/clip_image004.png" width="480px"/>
 
-注意，上图示例取自DWARF v2的官方示例，在DWARF v4中已经废弃了DW_AT_bit_offset，而是用DW_AT_data_bit_offset代替。在DWARF v2、v3中该属性DW_AT_bit_offset用来表示big endian机器上的位字段，对little endian机器无用有点浪费。
+注意，上图示例取自DWARF v2的官方示例，在DWARF v4中已经废弃了DW_AT_bit_offset，而是用DW_AT_data_bit_offset代替。在 DWARF v2、v3 中，该属性 DW_AT_bit_offset 表示从容器最高有效位到该字段最高有效位的比特偏移，这种定义适合大端位字段，用在小端上则有些浪费。
 
 ### 复合类型
 
