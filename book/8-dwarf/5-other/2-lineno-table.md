@@ -163,7 +163,7 @@ opcode = (desired line increment - line_base)
 
 算得的操作码大于 255 时，也改用标准操作码。地址可以先用 `DW_LNS_advance_pc` 单独向前推进，再另发一条特殊操作码向行号表录入一行。`maximum_operations_per_instruction` 为 1 时，`operation advance` 等于地址相差的字节数除以 `minimum_instruction_length`，得到的就是操作指针要前进的距离。后文例子里，0x239 到 0x23c 相差 3 个字节、中间有两条指令，`operation advance` 取 3。
 
-**解码特殊操作码的公式如下。** 先从操作码本身减去 `opcode_base`，得到 adjusted opcode。除法是整除：
+**解码特殊操作码的公式如下。** 这组式子只用于特殊操作码。标准操作码按自己的操作码和操作数解释，不套这组式子。先从特殊操作码本身减去 `opcode_base`，得到 adjusted opcode。除法是整除：
 
 ```
 adjusted opcode = opcode - opcode_base
