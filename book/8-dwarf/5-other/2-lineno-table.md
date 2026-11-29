@@ -46,7 +46,7 @@
 
 ### 详细设计
 
-下面先列出阅读后面例子时要用到的名词、寄存器、三类操作码、程序头和特殊操作码公式。例子用 DWARF v4 附录 D.5 的同一段 8086 机器码完成四步：先给出要得到的行号表，再说明字节码指令构成的行号表程序如何生成、字节码指令如何排列，最后让状态机从初始状态逐步执行这个行号表程序，重建出这张完整的行号表。
+下面先列出阅读后面例子时要用到的名词、寄存器、三类操作码、程序头和特殊操作码公式。后面的例子用 DWARF v4 附录 D.5 的同一段 8086 机器码，说明字节码指令构成的行号表程序如何生成、字节码指令如何排列，再让状态机执行这个行号表程序。
 
 本节以 **DWARF v4 的行号信息**为准，程序头里的 `version` 取 4（7.21 节）。这个 `version` 只描述行号信息，与 `.debug_info` 单元头里的 DWARF 版本是两个字段（6.2.4）。DWARF v2 规定这个字段取 2，DWARF v4 规定它取 4。
 
@@ -179,184 +179,91 @@ new op_index = (op_index + operation advance) % maximum_operations_per_instructi
 
 行号和操作指针保持不动、只按当前寄存器向行号表录入一行时，使用 `DW_LNS_copy`。它向行号表录入一行后再做清零：v2 只把 `basic_block` 置为 false；v4 还把 `prologue_end`、`epilogue_begin` 置为 false，并把 `discriminator` 置 0（DWARF v4 的 6.2.5.2）。特殊操作码是先改行号和操作指针，再同样向行号表录入一行，并做上述清零。
 
-6.2.5.1 用另一组头部参数画了一张操作码对照表：`opcode_base` 为 13，`line_base` 为 -3，`line_range` 为 12。那张表放在本节例子之后。附录 D.5 的例子使用 `opcode_base` 为 10，`line_base` 为 1，`line_range` 为 15。代入公式的 `line_base`、`line_range`、`opcode_base` 必须来自同一组头部。
-
-### 示例演示
-
-DWARF v4 附录 D.5 用一份 Intel 8086 机器码给出了行号程序的一种编码。下面就用这一份例子完成前面说的四步：先给出要得到的行号表，再说明字节码指令构成的行号表程序如何生成、字节码指令如何排列，最后让状态机从初始状态逐步执行这个行号表程序，重建出这张完整的行号表。图 60 是源码和对应的机器码，头部参数决定特殊操作码的含义，图 61 是编好的 12 字节行号程序。
-
-<img alt="generate_line_num_table" src="assets/generate_line_num_table1.png" width="480px" />
-
-附录假设程序头中与计算有关的字段为（没有用到的字段没有印出）：
-
-<img alt="line_num_table_header" src="assets/line_num_table_header.png"  width="480px" />
-
-这些字段在本例中的含义是：
-
-- `version` 为 4，即 DWARF v4 的行号程序。
-- `minimum_instruction_length` 为 1。8086 指令长短不一，这里的 1 是最短指令的字节数。
-- `opcode_base` 为 10，小于 v4 的常见值 13。标准操作码 10、11、12（`DW_LNS_set_prologue_end`、`DW_LNS_set_epilogue_begin`、`DW_LNS_set_isa`）在本编译单元中不使用，编号大于等于 10 的字节是特殊操作码。图中 “Opcodes 10-12 not needed” 指的就是这一点。`standard_opcode_lengths` 因此有 9 项，对应操作码 1 到 9；摘录没有印出这个数组。
-- `line_base` 为 1，`line_range` 为 15。特殊操作码能表示的行号增量是闭区间 [1, 15]。
-- 8086 上一条指令对应一个操作，`maximum_operations_per_instruction` 为 1（6.2.4；摘录未印出）。于是 `op_index` 保持 0，`operation advance` 等于地址的字节差。
-
-#### 要得到的行号表
-
-附录给出的编码含有四条特殊操作码，行号增量依次是 2、2、1、1。状态机从 `address = 0`、`line = 1`、`file = 1`、`column = 0` 出发，`line` 累加后四条语句记录的行号是 3、5、6、7。这四条操作码的字节见后面的图 61。
-
-地址取图 60 里各组指令的起始地址，以及最后一条指令之后的第一个字节：
-
-| 地址 | 图 60 中的位置 | 与上一个地址的字节差 |
-| --- | --- | --- |
-| 0x239 | 第一组指令的第一条 | 相对初值 0，差为 0x239 |
-| 0x23c | 第二组指令的第一条 | 0x23c − 0x239 = 3 |
-| 0x244 | 第三组指令的第一条 | 0x244 − 0x23c = 8 |
-| 0x24b | 第四组指令的第一条 | 0x24b − 0x244 = 7 |
-| 0x24d | `ret` 之后的第一个字节，图中标在源码第 7 行 | 0x24d − 0x24b = 2 |
-
-0x239 到 0x23c 相差 3 个字节，中间有两条指令。`operation advance` 取字节差 3。
-
-按附录的编码执行完毕后，行号表是：
-
-| 地址 | file | line | column | is_stmt | basic_block | end_sequence |
-| --- | --- | --- | --- | --- | --- | --- |
-| 0x239 | 1 | 3 | 0 | true | false | false |
-| 0x23c | 1 | 5 | 0 | true | false | false |
-| 0x244 | 1 | 6 | 0 | true | false | false |
-| 0x24b | 1 | 7 | 0 | true | false | false |
-| 0x24d | 1 | 7 | 0 | true | false | true |
-
-表中的 line 列是寄存器的值。图 60 在指令左边另印了源码文本的行号，例如 `main()` 在第 2 行、`printf` 在第 4 行。两套数字各有来源：文本行号是图上的编号，line 列是从初值 1 按增量 2、2、1、1 累加的结果。
-
-`op_index`、`isa`、`discriminator` 保持 0，`prologue_end` 和 `epilogue_begin` 保持 false，这些列在下面的行号表中省略。本例没有 `DW_LNS_negate_stmt`，`is_stmt` 保持 `default_is_stmt`。摘录没有印出这个字段。6.2.4 对指令按源码顺序生成、且程序中不修改 `is_stmt` 的情形，把该初值设为 true，行号表中的 `is_stmt` 按此填写。真实文件里这个字节以程序头为准。
-
-最后一行的 `end_sequence` 为 true。按 DWARF v4 的 6.2.2 节，这一行只有地址有意义：0x24d 是本 sequence 最后一条指令之后的第一个字节。同一行里的 file、line 等只是录入时寄存器里的值。
-
-下面先按这张行号表编出字节码，再从这些字节执行回来，核对是否得到同一张表。
-
-#### 生成字节码
-
-生产者为行号表里相邻的两行记录计算行号增量和 `operation advance`。两个增量都能放进一个特殊操作码时，就发出一条单字节的特殊操作码；有一个增量放不下时，先用标准操作码处理放不下的那一部分，再用特殊操作码向行号表录入一行。
-
-<img alt="generate_line_num_table2" src="assets/generate_line_num_table2.png" width="480px" />
-
-图中手写的地址差 3、8、7 和结尾的 2，就是上表的字节差。手写的行差 2、1、1 是后三条特殊操作码的行号增量。第一条特殊操作码的行号增量另有来源：`line` 从初值 1 增加 2，才得到第一行的行号 3。
-
-1. 第一条记录相对初值的地址增量是 0x239，行号增量是 2。若合成一条特殊操作码：
-
-   ```
-   opcode = (2 - 1) + (15 * 0x239) + 10 = 8546
-   ```
-
-   8546 大于 255。地址先单独前进，用 `DW_LNS_advance_pc`。它的操作数是 `operation advance`，本例中等于 0x239。这条标准操作码只改 `address` 和 `op_index`，不改 `line`，也不向行号表录入一行（6.2.5.2）。
-
-2. 地址已经是 0x239，再发 `SPECIAL(2, 0)`：行号增量 2，`operation advance` 为 0。它把 `line` 从 1 改为 3，并录入第一行。
-
-   ```
-   opcode = (2 - 1) + (15 * 0) + 10 = 11 = 0x0b
-   ```
-
-3. 下一条记录是地址 0x23c、行号 5。行号增量 5 − 3 = 2，`operation advance` 为 3。
-
-   ```
-   opcode = (2 - 1) + (15 * 3) + 10 = 56 = 0x38
-   ```
-
-4. 下一条记录是地址 0x244、行号 6。行号增量 1，`operation advance` 为 8。
-
-   ```
-   opcode = (1 - 1) + (15 * 8) + 10 = 130 = 0x82
-   ```
-
-5. 下一条记录是地址 0x24b、行号 7。行号增量 1，`operation advance` 为 7。
-
-   ```
-   opcode = (1 - 1) + (15 * 7) + 10 = 115 = 0x73
-   ```
-
-6. 序列结束地址是 0x24d，相对 0x24b 的字节差为 2，行号保持 7，增量为 0。`line_base` 为 1 时，特殊操作码的最小行号增量是 1，增量 0 在闭区间之外。这里用 `DW_LNS_advance_pc`，操作数为 2。这条指令不向行号表录入一行。
-
-7. 最后发 `DW_LNE_end_sequence`。它把 `end_sequence` 置为 true，按当前寄存器录入一行，然后把全部寄存器恢复为 sequence 开始时的初值（6.2.5.3）。每条 sequence 都必须以这条指令结束，录入行的地址是该 sequence 最后一条目标指令之后的第一个字节。
-
-#### 字节流
-
-把上面七条指令写成字节，就是附录的图 61。`SPECIAL(m, n)` 表示行号增量 m、`operation advance` 为 n 的那条特殊操作码。这 12 个字节是行号程序本身，写在程序头之后；头部和程序一起放进 `.debug_line`。
-
-<img alt="generate_line_num_table3" src="assets/generate_line_num_table3.png" width="480px" />
-
-各字节的组成是：
-
-- `DW_LNS_advance_pc` 的操作码编号是 `0x02`。操作数 0x239 的 ULEB128 要拆开算：0x239 的低 7 位是 `0x39`，高位还有数据，于是把这一字节的最高位置 1，得到 `0xb9`；剩下的 `0x04` 不足 7 位，最高位为 0。三个字节是 `0x02, 0xb9, 0x04`。ULEB128 的一般规则见 8.5.5 节。
-- `0x0b`、`0x38`、`0x82`、`0x73` 各是一条完整的特殊操作码，没有操作数。
-- 第二个 `DW_LNS_advance_pc` 的操作数是 2。2 小于 128，ULEB128 就是单字节 `0x02`。因此字节是 `0x02, 0x02`：前一个是操作码，后一个是操作数。
-- `DW_LNE_end_sequence` 是 `0x00, 0x01, 0x01`，三个字节的含义见上文扩展操作码的格式。
-
-附录把图 61 称为其中一种编码，长度 12 字节。同一张行号表也可以用 `DW_LNS_fixed_advance_pc` 按字节数推进地址，那种编码长 22 字节（附录图 62）。`DW_LNS_fixed_advance_pc` 的操作数是不经 LEB128 编码的 `uhalf`，直接加到 `address` 上，并把 `op_index` 置 0，同样不向行号表录入一行。两种编码执行后得到同一张行号表。
-
-#### 执行字节码
-
-执行时使用的是编好的字节和程序头，不再使用 `SPECIAL(m, n)` 这个写法。初值仍是 `address = 0`、`op_index = 0`、`file = 1`、`line = 1`、`column = 0`，`is_stmt` 为 `default_is_stmt`，`basic_block`、`prologue_end`、`epilogue_begin` 为 false，`isa` 和 `discriminator` 为 0。四条特殊操作码按解码公式还原增量，除法是整除：
-
-```
-0x0b: adjusted = 11  - 10 = 1;   advance = 1   / 15 = 0;  line += 1 + (1   % 15) = 2
-0x38: adjusted = 56  - 10 = 46;  advance = 46  / 15 = 3;  line += 1 + (46  % 15) = 2
-0x82: adjusted = 130 - 10 = 120; advance = 120 / 15 = 8;  line += 1 + (120 % 15) = 1
-0x73: adjusted = 115 - 10 = 105; advance = 105 / 15 = 7;  line += 1 + (105 % 15) = 1
-```
-
-`minimum_instruction_length` 为 1，所以 `address` 的增量就等于这个 `advance`。逐步执行的结果是：
-
-| 步骤 | 字节 | 本步确定的 address | 本步确定的 line | 录入 |
-| --- | --- | --- | --- | --- |
-| 1 | `02 b9 04` | 0x239 | 1 | 不录入 |
-| 2 | `0b` | 0x239 | 3 | 录入 (0x239, 行 3) |
-| 3 | `38` | 0x23c | 5 | 录入 (0x23c, 行 5) |
-| 4 | `82` | 0x244 | 6 | 录入 (0x244, 行 6) |
-| 5 | `73` | 0x24b | 7 | 录入 (0x24b, 行 7) |
-| 6 | `02 02` | 0x24d | 7 | 不录入 |
-| 7 | `00 01 01` | 0x24d | 7 | 按这两列录入结束行；录入后寄存器回到初值，address 为 0，line 为 1 |
-
-第 1 步把 `address` 从 0 增加到 0x239，`line` 仍是 1，行号表还是空的。第 2 步的 `operation advance` 为 0，地址不变，`line` 变为 3，此时才向行号表录入第一行。第 3 到第 5 步各向行号表录入一行，地址和行号与前面那张表的中间三行一致。第 6 步只把地址移到 0x24d，并不录入新的一行。第 7 步先把 `end_sequence` 置为 true，按当时的寄存器向行号表录入地址为 0x24d 的那一行，再把寄存器恢复到初值。恢复的是寄存器，行号表里刚录入的那一行保持录入时的值。
-
-执行结束时，得到的就是前面列出的那张行号表。
-
-#### 另一组参数下的操作码表
-
-DWARF v4 的 6.2.5.1 另举了一组参数，用来展示特殊操作码的编码空间：`opcode_base` 为 13，`line_base` 为 -3，`line_range` 为 12，`minimum_instruction_length` 为 1，`maximum_operations_per_instruction` 为 1。此时行号增量的闭区间是 [-3, 8]。`operation advance` 为 0 到 19 时，这个区间里的每个行号增量都有操作码；`operation advance` 为 20 时，只剩下行号增量 -3、-2、-1，对应操作码 253、254、255。因为 `minimum_instruction_length` 为 1，表中的 operation advance 在数值上等于地址的字节增量。
+例如，当**假设opcode_base为13，line_base为-3，line_range为12，minimum_instruction_length为1，maximum_operations_per_instruction为1** ，下表中列出了当前假设下，当源码行相差[-3,8]范围内时、指令地址相差[0,20]时计算得到的特殊操作码值。
 
 <img alt="advance_btw_pc_and_lineno" src="assets/advance_btw_pc_and_lineno.png" width="480px"/>
 
-这张表不属于附录 D.5 的例子。用这组参数计算 `SPECIAL(2, 3)` 得到 54；例子中 `line_base` 为 1、`line_range` 为 15、`opcode_base` 为 10，同一个增量得到的是 `0x38`。规范也不要求 `255 - line_base + 1` 一定能被 `line_range` 整除，所以最后一行可以不满。
+### 示例演示
 
-### 调试器读到的行号表
+#### 生成行号程序
 
-调试器要得到完整的行号表，需要先从目标程序读出 DWARF 数据，再读出其中的行号程序，然后用行号状态机执行。上面的七步就是这个执行过程：读入程序头，逐条执行字节码，在需要记录的地址上向行号表录入一行，最后得到完整的行号表。用 Go 读取 ELF 中的 DWARF 时，标准库 `debug/dwarf` 已经对每个编译单元做完上述解码和执行。`dwarf.LineReader` 读出的 `LineEntry` 是执行之后的一行记录，调用方直接按地址或源码位置查询即可。
+Figure 60中给出了简单的源文件和Intel 8086处理器的最终机器代码，在此基础上让我们来模拟行号表生成过程。
 
-[hitzhangjie/dwarfviewer](https://github.com/hitzhangjie/dwarfviewer) 在 Go 标准库之上实现了查看行号表的逻辑，可以直接看到执行之后的各行记录。真实编译单元里，同一源码行可以在不同地址上各有一条记录，`is_stmt` 也可以不同。附录这个例子里，每个被录入的行号只有一条；编译器在需要标出语句中间的其他指令位置时，会再录入若干行。
+<img alt="generate_line_num_table" src="assets/generate_line_num_table1.png" width="480px" />
+
+现在，让我们逐步构建"行号表程序"。 实际上，我们需要先将源代码编译为汇编代码，然后计算每个连续语句的指令地址和行号的增量，根据 "指令地址增量(operation advance)" 以及 "行号增量(line increment)" 来计算操作码，这些操作码构成一个sequence，属于行号程序的一个部分。
+
+例如, `2: main()` and `4: printf`, 这两条语句各自第一条指令的地址的增量为 `0x23c-0x239=3`, 两条源语句的行号增量为 `4-2=2`. 然后我们可以通过函数 `Special(lineIncr,operationAdvance)` 来计算对应的特殊操作码，即 `Special(2, 3)`。
+
+<img alt="generate_line_num_table2" src="assets/generate_line_num_table2.png" width="480px" />
+
+回想一下上面提及的特殊操作码的计算公式：
+
+```
+opcode = (desired line increment - line_base) + (line_range * operation advance) + opcode_base
+```
+
+假设行号程序头包括以下内容（以下不需要的头字段未显示）：
+
+<img alt="line_num_table_header" src="assets/line_num_table_header.png"  width="480px" />
+
+然后代入上述计算公式，Special(2, 3)的计算如下:
+
+```
+opcode = (2 - 1) + (15 * 3) + 10 = 56 = 0x38
+```
+
+这样就计算得到了构建行号表从 `2: main()`到 `4: printf`对应的行所需要的特殊操作码0x38。然后逐一处理所有相邻的源语句：
+
+1. 第2行才生成指令，所以需要一个 `DW_LNS_advance_pc 0x239`，对应bytes为0x2,0xb9,0x04；
+2. 源码第0行~第2行，源码增加2行，PC增加0，使用 `SPECIAL(2,0) = (2-1) + (15*0) + 10 = 11 = 0xb`，对应bytes为0xb；
+3. 源码第2行~第4行，源码增加2行，PC增加0x23c-0x239=3，使用 `SPECIAL(2,3) = (2-1) + (15*3) + 10 = 0x38`，对应bytes为0x38；
+4. 源码第4行~第5行，源码增加1行，PC增肌0x244-0x23c=8，使用 `SPECIAL(1,8) = (1-1) + (15*8) + 10 = 0x82`，对应bytes为0x82;
+5. 源码第5行~第6行，源码增加1行，PC增加0x24b-0x244=7，使用 `SPECIAL(1,7) = (1-1) + (15*7) + 10 = 0x73`，对应bytes为0x73;
+6. 已经没有源码行了，最后结束指令地址是0x24d，比之前源码第6行处指令地址0x244多了2，使用 `DW_LNS_advance_pc 0x2`，对应bytes为0x2,0x2；
+7. 此时已经到了指令的结束，使用 `DW_LNE_end_sequence` 结束，对应bytes为0x0,0x1,0x1；
+
+最终，我们就得到了如下行号表程序，最终这个ByteStream，会被写入.debug_line section:
+
+<img alt="generate_line_num_table3" src="assets/generate_line_num_table3.png" width="480px" />
+
+#### 执行行号程序
+
+构建完整的行号表，我们需要先从目标程序中读取DWARF数据，然后再读取出行号表程序，就可以用准备好的行号表状态机来执行：
+
+- 读取到行号表程序的header，获取某些设置字段值；
+- 遍历行号表程序中的字节码指令，逐一执行
+  - 解码出opcode、address、pc advance、line advance、op_index
+  - 对行号表进行更新或者追加
+- 最终构建出我们期望中的行号表矩阵
+
+假如使用Go开发调试器的话，Go标准库在读取ELF文件中的DWARF数据时，已经自动完成了每个编译单元中的行号表数据的解析，dwarf.LineReader中读取出来的LineEntries已经是解码、执行字节码指令之后得到的最终的行号表矩阵中的Rows相关的数据了。我们直接拿来进行查询即可。
+
+[hitzhangjie/dwarfviewer](https://github.com/hitzhangjie/dwarfviewer) 就是在Go 标准库基础上实现了行号表信息的查看逻辑：
 
 <img alt="dwarfviewer linetable view" src="assets/dwarfviewer_linetable_view.png" width="640px" />
 
-### 查询行号表
+#### 查询行号程序
 
-查询有两种情形：由源码位置查询 PC，以及由 PC 查询源码位置。两种查询用的都是状态机执行之后的行号表。
+查询的情景有两种：根据源码位置查询PC，根据PC查询源码位置，我们简单说下查询的逻辑。
 
-**由源码位置查 PC：**
+1）根据源码位置查询PC：
 
-- 源码位置是文件、行号，有列号时再加上列号。文件编号是该编译单元 `file_names` 里的序号，从 1 起。
-- 编译单元 DIE 的 `DW_AT_stmt_list` 指向 `.debug_line` 中这个单元的行号程序。执行这段程序后得到行号表。
-- 在这张表中找 `file`、`line` 匹配的行；调用方给出了列号时再比较 `column`。
-- `is_stmt` 为 true 的匹配行是建议的断点位置。同一源码行可以有多条；优化代码里，建议断点也可以多于一个（6.2.4）。
-- 选中行的 `address` 就是设置断点或开始反汇编的指令地址。
+- 我们知道了源码位置的三元组文件名、行号、列号，通过文件名我们可以知道对应的编译单元信息
+- 找到编译单元对应的DIE，找到其行号表
+- 查表 `entry.file==$sourcefile && entry.line==$lineno`，找到对应记录行的PC
+- 结束
 
-**由 PC 查源码位置：**
+2）根据PC查找源码位置：
 
-- 先确定 PC 属于哪个编译单元。DWARF v4 里，代码地址连续时，编译单元 DIE 用 `DW_AT_low_pc` 与 `DW_AT_high_pc`。`DW_AT_low_pc` 是第一条指令的地址。`DW_AT_high_pc` 的取值类别为 Address 时，是最后一条指令之后的第一个地址；取值类别为 Constant 时，是相对 `DW_AT_low_pc` 的无符号偏移（2.17.2）。两种取值都给出区间右端，PC 落在左闭右开的区间内。地址不连续时使用 `DW_AT_ranges`。`DW_AT_ranges` 与 `DW_AT_low_pc` 同时出现时，代码范围以范围列表为准，`DW_AT_low_pc` 是范围列表的默认基址（3.1.1）。`.debug_aranges` 是 8.5.1 节的可选加速路径。
-- 再用该 DIE 的 `DW_AT_stmt_list` 找到行号程序并执行，得到这个编译单元的行号表。
-- 同一条 sequence 内地址不减小。结束行之前的每一行覆盖 [本行 `address`, 下一行 `address`)。结束行标出本 sequence 最后一条指令之后的第一个字节，查询源码位置时用它做区间右端。下一条 sequence 的第一行属于新的序列，右端仍取本 sequence 的结束行地址。
-- PC 落在这个左闭右开区间内时，这一行的 `file`、`line`、`column` 就是该 PC 的源码位置。PC 等于结束行的地址时，它落在本 sequence 之外。
+- 遍历所有的类型为编译单元的DIEs，查询[lowpc,highpc]包含了该PC的DIE，确定所属的编译单元DIE
+- 从该DIE中找到其行号表
+- 查表 `entry.PC<=$PC && nextEntry.PC>$PC`，找到对应记录行，得到其file, line, col信息
+- 结束
 
 ### 本节小结
 
-本节主要探讨了 DWARF 行号表如何建立机器指令地址与源码位置之间的映射关系，核心内容包括：DWARF v4 把行号表编码为行号程序，由状态机执行字节码后得到完整的行号表；特殊操作码把行号增量、操作指针增量和向行号表录入一行合成一个字节；附录 D.5 的 8086 例子用同一组头部参数，把要得到的行号表、字节码的生成、字节的排列和状态机的逐步录入连成同一次计算。本节内容为读者学习按源码位置设置断点、按 PC 显示源码，以及后续的调用帧信息打下了基础。
+本节主要探讨了 DWARF 行号表如何建立机器指令地址与源码位置之间的映射关系，核心内容包括：DWARF v4 把行号表编码为行号程序，由状态机执行字节码后得到完整的行号表；特殊操作码把行号增量、操作指针增量和向行号表录入一行合成一个字节；附录 D.5 的 8086 例子按相邻语句的地址增量和行号增量算出特殊操作码，并说明调试器如何执行行号程序、按源码位置或 PC 查询。本节内容为读者学习按源码位置设置断点、按 PC 显示源码，以及后续的调用帧信息打下了基础。
 
 标准操作码和扩展操作码的全部动作见 DWARF v4 的 6.2.5.2 与 6.2.5.3。要看真实编译单元的行号表，可以使用 [hitzhangjie/dwarfviewer](https://github.com/hitzhangjie/dwarfviewer)。
 
