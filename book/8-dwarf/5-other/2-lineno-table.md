@@ -57,11 +57,13 @@
 - **基本块**（basic block）：行号程序里使用的概念，用来标明机器指令的控制流边界。它指一段连续的指令：只有第一条可以作为跳转目标，只有最后一条可以转移控制；过程调用算作离开基本块，因此调用指令是基本块的最后一条指令。基本块不要求对应某一种源码结构。
 - **序列**（sequence）：描述的是目标机器指令，不是行号程序。它指地址连续的一段目标机器指令。一个编译单元可以生成多段互不连续的指令，因此不能假定该编译单元的全部指令都连续存放；行号程序必须能结束一段这样的机器指令，再开始下一段。
 
-一个基本块一定落在地址连续的机器指令之中，但一段地址连续的机器指令里可以有多个基本块。后文里，`basic_block` 寄存器和 `DW_LNS_set_basic_block` 标记的是行号程序所记录的基本块入口；`end_sequence` 和 `DW_LNE_end_sequence` 结束的是一段目标机器指令。
+后文里，`basic_block` 寄存器和 `DW_LNS_set_basic_block` 标记的是行号程序所记录的基本块入口；`end_sequence` 和 `DW_LNE_end_sequence` 结束的是一段目标机器指令。
+
+> ps: 一个基本块一定落在地址连续的机器指令之中，但一段地址连续的机器指令里可以有多个基本块。读后面的例子时，不必先把这层关系抠细。
 
 #### 状态机寄存器
 
-DWARF v4 的行号状态机有下列寄存器（6.2.2）。`address`、`file`、`line`、`column`、`is_stmt`、`basic_block`、`end_sequence` 在 v2 中已经存在。`prologue_end`、`epilogue_begin`、`isa` 从 v3 起存在。`op_index` 和 `discriminator` 从 v4 起存在。
+DWARF v4 的行号状态机有下列寄存器（DWARF v4 的 6.2.2 节）。`address`、`file`、`line`、`column`、`is_stmt`、`basic_block`、`end_sequence` 在 v2 中已经存在。`prologue_end`、`epilogue_begin`、`isa` 从 v3 起存在。`op_index` 和 `discriminator` 从 v4 起存在。
 
 - `address`：对应前面矩阵的 Address 列，是编译器为当前指令生成的程序计数器值。
 - `op_index`：无符号整数，表示一条 VLIW 指令内部的操作下标，第一条操作的下标是 0。前面的矩阵示意图没有单独画出这一列。`address` 与 `op_index` 合在一起称为操作指针。VLIW 以外的架构上 `op_index` 恒为 0。本书讨论的 ELF/Linux 目标（包括 amd64）上，一条指令对应一个操作，头部的 `maximum_operations_per_instruction` 为 1，操作指针就是 `address`。
@@ -70,7 +72,7 @@ DWARF v4 的行号状态机有下列寄存器（6.2.2）。`address`、`file`、
 - `column`：对应前面矩阵的 Col 列。无符号整数，表示源码列号。列号从 1 起。0 表示语句从该行的左端开始。
 - `is_stmt`：对应前面矩阵的 Stmt 列。布尔值。在 DWARF v4 中表示当前指令是建议的断点位置，用来代表一行、一条语句，或语句中语义上独立的一部分。v2 的定义是当前指令是语句的起始。v3 起改为建议断点。指令按源码顺序生成、并且行号程序不再修改 `is_stmt` 时，被录入的每一行都是该行源码的建议断点（6.2.4）。
 - `basic_block`：对应前面矩阵的 Block 列。布尔值，表示当前指令是基本块的第一条指令。
-- `end_sequence`：对应前面矩阵的 End 列。布尔值，表示当前 `address` 是某一 sequence 结束后的第一个字节。它为 true 时，同一行里的其他信息没有意义（DWARF v4 6.2.2）。
+- `end_sequence`：对应前面矩阵的 End 列。布尔值，表示当前 `address` 是某一 sequence 结束后的第一个字节。它为 true 时，同一行里的其他信息没有意义（DWARF v4 的 6.2.2 节）。
 - `prologue_end`：对应前面矩阵的 Prolog 列。布尔值，表示当前地址是函数入口断点应该停下的位置之一：帧已经建立，语言规定的局部声明处理已经完成，函数的第一条语句尚未执行。这样的位置可以有多个。
 - `epilogue_begin`：对应前面矩阵的 Epilog 列。布尔值，表示当前地址是函数退出断点应该停下的位置之一：最后一条语句已经执行完，帧尚未拆除，局部变量仍可查看。这样的位置可以有多个。
 - `isa`：对应前面矩阵的 ISA 列。无符号整数，表示当前指令使用的指令集。0 表示该体系结构的默认指令集。
@@ -222,7 +224,7 @@ DWARF v4 附录 D.5 用一份 Intel 8086 机器码给出了行号程序的一种
 
 `op_index`、`isa`、`discriminator` 保持 0，`prologue_end` 和 `epilogue_begin` 保持 false，这些列在下面的行号表中省略。本例没有 `DW_LNS_negate_stmt`，`is_stmt` 保持 `default_is_stmt`。摘录没有印出这个字段。6.2.4 对指令按源码顺序生成、且程序中不修改 `is_stmt` 的情形，把该初值设为 true，行号表中的 `is_stmt` 按此填写。真实文件里这个字节以程序头为准。
 
-最后一行的 `end_sequence` 为 true。按 6.2.2，这一行只有地址有意义：0x24d 是本 sequence 最后一条指令之后的第一个字节。同一行里的 file、line 等只是录入时寄存器里的值。
+最后一行的 `end_sequence` 为 true。按 DWARF v4 的 6.2.2 节，这一行只有地址有意义：0x24d 是本 sequence 最后一条指令之后的第一个字节。同一行里的 file、line 等只是录入时寄存器里的值。
 
 下面先按这张行号表编出字节码，再从这些字节执行回来，核对是否得到同一张表。
 
