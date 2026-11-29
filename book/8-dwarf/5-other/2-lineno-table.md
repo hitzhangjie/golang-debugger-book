@@ -149,9 +149,9 @@ DWARF v4 的每条特殊操作码对状态机依次做七件事（DWARF v4 的 6
 
 录入发生在清零之前。被录入的那一行仍带着清零前的 `basic_block`、`prologue_end`、`epilogue_begin` 和 `discriminator`；清零只影响后面的指令。`file`、`column`、`is_stmt`、`isa`、`end_sequence` 不被特殊操作码修改。
 
-v2 的特殊操作码做到第 4 步为止，并且第 2 步只改 `address`。v3 增加第 5、6 步。第 7 步是 v4 才有的。同一版本里的特殊操作码都做同样的几步，差别只在加到行号和操作指针上的数值。
+v2 的特殊操作码做到第 4 步为止，并且第 2 步只改 `address`。本节按 v4，七步都要做。
 
-行号增量必须落在 `[line_base, line_base + line_range - 1]` 内。超出这个闭区间时改用标准操作码：先用 `DW_LNS_advance_line` 加上差额，再发一条行号增量仍落在区间内的特殊操作码，或者再发 `DW_LNS_copy`，按当前寄存器向行号表录入一行。`operation advance` 是操作指针要跳过的操作个数。DWARF v4 用头部参数把行号增量和 `operation advance` 编进一个字节：
+所有特殊操作码都做这同样的七步，区别只在于加到行寄存器 `line`、以及 `address` 和 `op_index` 上的数值。特殊操作码取哪一个字节，就是按要加到这三个寄存器上的数值选出来的。行号增量最大是 `line_base + line_range - 1`，也就是闭区间 `[line_base, line_base + line_range - 1]` 的右端。超出这个范围时，就不能单靠一条特殊操作码，要改用标准操作码：先用 `DW_LNS_advance_line` 加上差额，再发一条行号增量仍落在区间内的特殊操作码，或者再发 `DW_LNS_copy`，按当前寄存器向行号表录入一行。`operation advance` 表示操作指针前进时要跳过多少个操作。DWARF v4 用头部参数把行号增量和 `operation advance` 编进一个字节：
 
 ```
 opcode = (desired line increment - line_base)
