@@ -151,7 +151,9 @@ DWARF v4 的每条特殊操作码对状态机依次做七件事（DWARF v4 的 6
 
 v2 的特殊操作码做到第 4 步为止，并且第 2 步只改 `address`。本节按 v4，七步都要做。
 
-所有特殊操作码都做这同样的七步，区别只在于加到行寄存器 `line`、以及 `address` 和 `op_index` 上的数值。特殊操作码取哪一个字节，就是按要加到这三个寄存器上的数值选出来的。行号增量最大是 `line_base + line_range - 1`，也就是闭区间 `[line_base, line_base + line_range - 1]` 的右端。超出这个范围时，就不能单靠一条特殊操作码，要改用标准操作码：先用 `DW_LNS_advance_line` 加上差额，再发一条行号增量仍落在区间内的特殊操作码，或者再发 `DW_LNS_copy`，按当前寄存器向行号表录入一行。`operation advance` 表示操作指针前进时要跳过多少个操作。DWARF v4 用头部参数把行号增量和 `operation advance` 编进一个字节：
+所有特殊操作码都做这同样的七步，区别只在于加到行寄存器 `line`、以及 `address` 和 `op_index` 上的数值。特殊操作码取哪一个字节，就是按要加到这三个寄存器上的数值选出来的。行号增量最大是 `line_base + line_range - 1`，也就是闭区间 `[line_base, line_base + line_range - 1]` 的右端。超出这个范围时，就不能单靠一条特殊操作码，要改用标准操作码：先用 `DW_LNS_advance_line` 加上差额，再发一条行号增量仍落在区间内的特殊操作码，或者再发 `DW_LNS_copy`，按当前寄存器向行号表录入一行。`operation advance` 表示操作指针前进时要跳过多少个操作。
+
+**计算特殊操作码的公式如下。** DWARF v4 用头部的 `line_base`、`line_range`、`opcode_base`，把行号增量和 `operation advance` 编进一个字节：
 
 ```
 opcode = (desired line increment - line_base)
@@ -161,7 +163,7 @@ opcode = (desired line increment - line_base)
 
 算得的操作码大于 255 时，也改用标准操作码。地址可以先用 `DW_LNS_advance_pc` 单独向前推进，再另发一条特殊操作码向行号表录入一行。`maximum_operations_per_instruction` 为 1 时，`operation advance` 等于地址相差的字节数除以 `minimum_instruction_length`，得到的就是操作指针要前进的距离。后文例子里，0x239 到 0x23c 相差 3 个字节、中间有两条指令，`operation advance` 取 3。
 
-解码时先从操作码本身减去 `opcode_base`，得到 adjusted opcode。下面公式里的除法是整除：
+**解码特殊操作码的公式如下。** 先从操作码本身减去 `opcode_base`，得到 adjusted opcode。除法是整除：
 
 ```
 adjusted opcode = opcode - opcode_base
