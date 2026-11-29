@@ -20,12 +20,12 @@
 - **File**：这一列是该指令对应的源文件。
 - **Line**：这一列是源文件中的行号。
 - **Col**：这一列是源文件中的列号。0 表示语句从该行的行首开始。
-- **Stmt**：这一列表示当前指令地址是不是建议在对应源代码语句上下断点的位置。DWARF v2 把它定义为语句的起始指令；从 v3 起改为建议的断点位置，v4 沿用这个含义。建议断点用来代表一行、一条语句，或者语句中语义上可以分开的一部分。
+- **Stmt**：这一列表示当前指令地址是不是建议在对应源代码语句上下断点的位置。DWARF v2 把它定义为语句的起始指令；DWARF v4 改为建议的断点位置。建议断点用来代表一行、一条语句，或者语句中语义上可以分开的一部分。
 - **Block**：这一列表示当前指令是不是基本块的第一条指令。基本块是一段连续的指令，只有第一条可以作为跳转目标，只有最后一条可以转移控制。
 - **End**：这一列表示当前地址是不是一段连续指令结束之后的第一个字节。它为真时，同一行里的其他列没有意义。
-- **Prolog**：这一列表示当前地址是不是函数入口断点应该停下的位置。DWARF v3 起才有这一列。
-- **Epilog**：这一列表示当前地址是不是函数退出断点应该停下的位置。DWARF v3 起才有这一列。
-- **ISA**：这一列表示当前指令使用的指令集。0 表示该体系结构的默认指令集。DWARF v3 起才有这一列。
+- **Prolog**：这一列表示当前地址是不是函数入口断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
+- **Epilog**：这一列表示当前地址是不是函数退出断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
+- **ISA**：这一列表示当前指令使用的指令集。0 表示该体系结构的默认指令集。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
 - **discriminator**：这一列用来区分同一源文件、同一行、同一列上的多个块；该位置只有一个块时，值为 0。DWARF v4 起才有这一列，上图没有画出。
 
 行号表建立的是机器指令地址与源代码位置之间的双向映射关系。调试器要在某行源码处设置断点时，可以查询行号表，找到对应的指令地址；程序停在某个 PC 时，也可以根据当前指令地址反查对应的源码位置。
@@ -34,7 +34,7 @@
 
 程序中的指令数量很大。若在行号表中为每条指令都单独保留一行来存放映射关系，行号表的体积就会非常大。DWARF v4 使用两种办法来缩小这张表（详见 DWARF v4 6.2 节）。
 
-第一种办法是删掉重复的行。与紧挨着的前一行相比，`file`、`line`、`column`、`discriminator` 都相同的行被删掉；被删掉的行不会是源码语句的起始（6.2）。一条源码语句若对应多条机器指令，而这些指令的文件、行、列和 `discriminator` 又相同，行号表里就只留下语句起始那一行。v2 和 v3 做同样的删行，比较的列是 `file`、`line`、`column`。`discriminator` 从 v4 起才加入这组比较。
+第一种办法是删掉重复的行。与紧挨着的前一行相比，`file`、`line`、`column`、`discriminator` 都相同的行被删掉；被删掉的行不会是源码语句的起始（6.2）。一条源码语句若对应多条机器指令，而这些指令的文件、行、列和 `discriminator` 又相同，行号表里就只留下语句起始那一行。v2 做同样的删行，比较的列是 `file`、`line`、`column`。`discriminator` 是 v4 才加入的比较列，v2 没有这一列。
 
 第二种办法是不把行号表逐行落盘，而设计一套字节码，由调试器里的一个有穷状态机执行。执行过程中，状态机在需要记录的地址上向行号表录入一行，完整的行号表就这样重建出来。字节码构成的行号表程序，比把每一行都存下来更小，主要是因为：
 
@@ -48,7 +48,7 @@
 
 下面先列出阅读后面例子时要用到的名词、寄存器、三类操作码、程序头和特殊操作码公式。例子用 DWARF v4 附录 D.5 的同一段 8086 机器码完成四步：先给出要得到的行号表，再说明字节码指令构成的行号表程序如何生成、字节码指令如何排列，最后让状态机从初始状态逐步执行这个行号表程序，重建出这张完整的行号表。
 
-本节以 **DWARF v4 的行号信息**为准，程序头里的 `version` 取 4（7.21 节）。这个 `version` 只描述行号信息，与 `.debug_info` 单元头里的 DWARF 版本是两个字段（6.2.4）。DWARF v2、v3、v4 分别规定它取 2、3、4。
+本节以 **DWARF v4 的行号信息**为准，程序头里的 `version` 取 4（7.21 节）。这个 `version` 只描述行号信息，与 `.debug_info` 单元头里的 DWARF 版本是两个字段（6.2.4）。DWARF v2 规定这个字段取 2，DWARF v4 规定它取 4。
 
 #### 常用术语
 
@@ -63,14 +63,14 @@
 
 #### 状态机寄存器
 
-DWARF v4 的行号状态机有下列寄存器（DWARF v4 的 6.2.2 节）。`address`、`file`、`line`、`column`、`is_stmt`、`basic_block`、`end_sequence` 在 v2 中已经存在。`prologue_end`、`epilogue_begin`、`isa` 从 v3 起存在。`op_index` 和 `discriminator` 从 v4 起存在。
+DWARF v4 的行号状态机有下列寄存器（DWARF v4 的 6.2.2 节）。`address`、`file`、`line`、`column`、`is_stmt`、`basic_block`、`end_sequence` 在 v2 中已经存在。`prologue_end`、`epilogue_begin`、`isa`、`op_index`、`discriminator` 是 v2 里没有的寄存器，本节按 v4 使用它们。
 
 - `address`：对应前面矩阵的 Address 列，是编译器为当前指令生成的程序计数器值。
 - `op_index`：无符号整数，表示一条 VLIW 指令内部的操作下标，第一条操作的下标是 0。前面的矩阵示意图没有单独画出这一列。`address` 与 `op_index` 合在一起称为操作指针。VLIW 以外的架构上 `op_index` 恒为 0。本书讨论的 ELF/Linux 目标（包括 amd64）上，一条指令对应一个操作，头部的 `maximum_operations_per_instruction` 为 1，操作指针就是 `address`。
 - `file`：对应前面矩阵的 File 列。无符号整数，表示当前指令对应的源文件，是程序头文件表中的序号。序号从 1 起，1 是第一项。
 - `line`：对应前面矩阵的 Line 列。无符号整数，表示源码行号。行号从 1 起。编译器可以在无法把指令归到任何源码行时写入 0。寄存器的初值是 1。
 - `column`：对应前面矩阵的 Col 列。无符号整数，表示源码列号。列号从 1 起。0 表示语句从该行的左端开始。
-- `is_stmt`：对应前面矩阵的 Stmt 列。布尔值。在 DWARF v4 中表示当前指令是建议的断点位置，用来代表一行、一条语句，或语句中语义上独立的一部分。v2 的定义是当前指令是语句的起始。v3 起改为建议断点。指令按源码顺序生成、并且行号程序不再修改 `is_stmt` 时，被录入的每一行都是该行源码的建议断点（6.2.4）。
+- `is_stmt`：对应前面矩阵的 Stmt 列。布尔值。在 DWARF v4 中表示当前指令是建议的断点位置，用来代表一行、一条语句，或语句中语义上独立的一部分。v2 的定义是当前指令是语句的起始。指令按源码顺序生成、并且行号程序不再修改 `is_stmt` 时，被录入的每一行都是该行源码的建议断点（6.2.4）。
 - `basic_block`：对应前面矩阵的 Block 列。布尔值，表示当前指令是基本块的第一条指令。
 - `end_sequence`：对应前面矩阵的 End 列。布尔值，表示当前 `address` 是某一 sequence 结束后的第一个字节。它为 true 时，同一行里的其他信息没有意义（DWARF v4 的 6.2.2 节）。
 - `prologue_end`：对应前面矩阵的 Prolog 列。布尔值，表示当前地址是函数入口断点应该停下的位置之一：帧已经建立，语言规定的局部声明处理已经完成，函数的第一条语句尚未执行。这样的位置可以有多个。
@@ -175,9 +175,9 @@ new address = address +
 new op_index = (op_index + operation advance) % maximum_operations_per_instruction
 ```
 
-`maximum_operations_per_instruction` 为 1 时，`op_index` 恒为 0，地址计算与 DWARF v3 相同：地址增量等于 `operation advance * minimum_instruction_length`。v2 和 v3 的公式里这个量叫 address advance，定义就是地址字节增量除以 `minimum_instruction_length`，没有 `op_index`。
+`maximum_operations_per_instruction` 为 1 时，`op_index` 恒为 0，地址增量等于 `operation advance * minimum_instruction_length`。v2 的公式里对应的量叫 address advance，定义就是地址字节增量除以 `minimum_instruction_length`，没有 `op_index`。
 
-行号和操作指针保持不动、只按当前寄存器向行号表录入一行时，使用 `DW_LNS_copy`。它向行号表录入一行后再做清零：v2 只把 `basic_block` 置为 false；v3 还把 `prologue_end`、`epilogue_begin` 置为 false；v4 再把 `discriminator` 置 0（6.2.5.2）。特殊操作码是先改行号和操作指针，再同样向行号表录入一行，并做上述清零。
+行号和操作指针保持不动、只按当前寄存器向行号表录入一行时，使用 `DW_LNS_copy`。它向行号表录入一行后再做清零：v2 只把 `basic_block` 置为 false；v4 还把 `prologue_end`、`epilogue_begin` 置为 false，并把 `discriminator` 置 0（DWARF v4 的 6.2.5.2）。特殊操作码是先改行号和操作指针，再同样向行号表录入一行，并做上述清零。
 
 6.2.5.1 用另一组头部参数画了一张操作码对照表：`opcode_base` 为 13，`line_base` 为 -3，`line_range` 为 12。那张表放在本节例子之后。附录 D.5 的例子使用 `opcode_base` 为 10，`line_base` 为 1，`line_range` 为 15。代入公式的 `line_base`、`line_range`、`opcode_base` 必须来自同一组头部。
 
@@ -363,7 +363,6 @@ DWARF v4 的 6.2.5.1 另举了一组参数，用来展示特殊操作码的编�
 ### 参考资料
 
 * DWARF v4，https://dwarfstd.org/doc/DWARF4.pdf （本节主体；行号信息见 6.2 节，例子见附录 D.5）
-* DWARF v3，https://dwarfstd.org/doc/Dwarf3.pdf （行号程序版本 3：增加 `prologue_end`、`epilogue_begin`、`isa`）
 * DWARF v2，https://dwarfstd.org/doc/dwarf-2.0.0.pdf （行号程序版本 2）
 * Introduction to the DWARF Debugging Format，https://dwarfstd.org/doc/Debugging-using-DWARF-2012.pdf
 * dwarfviewer，https://github.com/hitzhangjie/dwarfviewer
