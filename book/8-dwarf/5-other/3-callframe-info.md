@@ -8,11 +8,11 @@ DWARF调试信息中的**调用帧信息表（CFI, Call Frame Information）**�
 
 #### CFI栈展开的过程
 
-CFI，我们使用"调用帧信息表"这个翻译，而不是"调用栈信息表"这个翻译。因为CFI记录的是如何从当前函数的帧展开到特定caller的帧时的数据，展开时只要找到对应的函数的FDE，然后执行这个FDE中的字节码指令即可，而不是逐一对callers进行处理一直到达指定caller这种回溯的方式。
+CFI，我们使用"调用帧信息表"这个翻译，而不是"调用栈信息表"这个翻译。因为CFI记录的是如何从当前函数的帧恢复出上一帧的数据。要一直展开到某个更早的caller，得从当前帧开始，逐层找到该帧的FDE，执行其中的字节码得到unwind规则，再据此恢复上一帧，而不能只拿目标函数的FDE执行一次。
 
 > ps: 尽管我们可以做到展开整个调用栈，但是概念理解上扫清误区还是很重要。实际上DWARF的设计上，你可以展开任意函数的帧，只要这个函数的帧真的存在。通常我们查看caller的帧是因为caller->当前被调函数都是在特定tracee上执行，tracee停下来了我们方便观察它的状态。而即使我们直到某个线程执行了函数创建了对应的帧，但是由于调试器没有跟踪这个线程，这个时候去尝试展开它也是没有意义的。
 
-举个例子，在CFI表中，每条机器指令基本对应一行记录：第一列是指令地址，其他列包含了执行该指令前各个寄存器的unwind操作。假定程序从fn1->fn2-> ... -> fnN，对应的PC从addr1一直执行到现在addrN。当我们希望虚拟展开fn1的栈时，该怎么操作呢？我们需要先找到fn1对应的FDE，然后使用CIE=FDE.cie_pointer，执行CIE的初始化指令以及FDE中的指令，直到达到fn1中的目标指令地址。此时，对应的寄存器状态就会被正确地虚拟恢复到fn1执行到该指令时的状态。
+举个例子，在CFI表中，每条机器指令基本对应一行记录：第一列是指令地址，其他列包含了执行该指令前各个寄存器的unwind操作。假定程序从fn1->fn2-> ... -> fnN，对应的PC从addr1一直执行到现在addrN。当我们希望从fnN虚拟展开到fn1时，该怎么操作呢？从fnN的当前指令地址开始，找到包含该地址的FDE，使用CIE=FDE.cie_pointer，执行CIE的初始化指令以及FDE中的指令，直到该地址，得到这一帧的unwind规则，再按规则算出上一帧的CFA、返回地址和已保存的寄存器。然后对上一帧重复，直到算出fn1的状态。
 
 OK，调试器确实需要能够查看、修改调用栈上的任意活动记录（subroutine activation）的状态，我们说栈帧（帧）、活动记录，这不是一样的东西，前者强调的是帧的组织，后者强调的是函数调用时的一个新的调用记录，函数调用发生时，一个activation中至少包含：
 
@@ -63,7 +63,7 @@ CFI描述的表结构，如下图所示：
 - 其他列，各寄存器对应的虚拟展开规则（virtual unwinding rules）；这里的寄存器规则，包括：
 
   - undefined，该规则表示对应寄存器在前一个栈帧中没有可恢复的值。通常是，在调用callee的时候没有对相关寄存器的状态进行保存；
-  - same value，该规则表示对应寄存器的值与前一个栈帧中寄存器的值相同。通常是，在调用callee的时候对相关寄存器的状态进行了保存，但是并没有进行修改；
+  - same value，该规则表示对应寄存器的值与前一个栈帧中寄存器的值相同。通常是，被调函数按惯例要保留该寄存器，但尚未修改它；
   - offset(N)，该规则表示对应寄存器的值被保存在CFA+N对应的地址处，CFA就是当前的CFA值，N是有符号偏移量；
   - val_offset(N)，该规则表示对应寄存器的值就是CFA+N的值，CFA就是当前的CFA值，N是有符号偏移量；
   - register(R)，该规则表示对应寄存器的值，被保存在另一个寄存器R中；
@@ -84,7 +84,7 @@ CFI描述的表结构，如下图所示：
 
 #### 公共信息条目(CIE)
 
-每个编译单元都有一个CIE，每个公共信息条目（CIE，Common Information Entry）的信息，可能会被很多帧描述条目FDE所共享。每个非空的.debug_frame section中至少包含一个CIE，每个CIE都包含如下字段：
+每个公共信息条目（CIE，Common Information Entry）的信息，可能会被很多帧描述条目FDE所共享。每个非空的.debug_frame section中至少包含一个CIE，每个CIE都包含如下字段：
 
 1. length (初始长度)，常量，指明了该CIE结构的大小（字节数量），不包含该字段本身。length字段所占字节数，加上length的值，必须是按照address size对齐；
 2. CIE_id (4字节或8字节)，常量，用于CIEs、FDEs；
@@ -94,7 +94,7 @@ CFI描述的表结构，如下图所示：
 6. segment_size (ubyte)，该CIE中以及使用该CIE的其他FDEs中，段选择器占用几个字节；
 7. code_alignment_factor (unsigned LEB128)，常量，指令地址偏移量 = operand * code_alignment_factor；
 8. data_alignment_factor (signed LEB128)，常量，偏移量 = operand * data_alignment_factor；
-9. return_address_register (unsigned LEB128)，常量，指示返回地址存储在哪里，可能是物理寄存器或内存
+9. return_address_register (unsigned LEB128)，常量，指示规则表中哪一列代表函数的返回地址，该列不一定对应真实的机器寄存器
 10. initial_instructions (array of ubyte)，一系列rules，用于指示如何创建CFI信息表的初始设置；
     在执行initial instructions之前，所有列的默认生成规则都是undefined，不过, ABI authoring body 或者 compilation system authoring body 也可以为某列或者所有列指定其他的默认规则；
 11. padding (array of ubyte)，字节填充，通过DW_CFA_nop指令填充结构体，使CIE结构体大小满足length要求，length值加字段字节数必须按照address size对齐；
@@ -186,7 +186,7 @@ CFI描述的表结构，如下图所示：
 一旦找到相应的FDE，就可以按照以下步骤确定该位置的unwind rule set：
 
 1. 通过读取FDE关联的CIE的initial_instructions字段来初始化寄存器集合；
-2. 读取并处理FDE的指令序列，直到遇到地址大于L1的指令DW_CFA_advance_loc，DW_CFA_set_loc，或遇到指令流的末尾；
+2. 读取并处理FDE的指令序列，直到遇到DW_CFA_advance_loc、DW_CFA_set_loc，或遇到指令流的末尾；
 3. 如果遇到DW_CFA_advance_loc或DW_CFA_set_loc指令，则计算一个新的位置值（L2）。 如果L1 >= L2，则处理该指令并返回步骤2继续执行；
 4. 指令流的末尾可被视为DW_CFA_set_loc（initial_location+address_range）指令。请注意，如果执行到指令流的末尾后，如果L2<L1，则FDE格式不正确；
 
@@ -194,7 +194,7 @@ CFI描述的表结构，如下图所示：
 
 #### 调用帧调用地址（Call Frame Calling Address）
 
-当进行栈展开时，调试器通常会希望获得**函数调用时的指令地址**。这些信息并不一定存在（比如尾递归消除了函数调用）。但通常，CFI中会指定一个寄存器（CIE中指定）来存储函数调用的返回地址。
+当进行栈展开时，调试器通常会希望获得**函数调用时的指令地址**。这些信息并不一定存在（比如尾递归消除了函数调用）。但通常，CFI表中有一列（由CIE的return_address_register指定）代表函数的返回地址。
 
 如果在CFI表中定义了返回地址寄存器，并且其规则是undefined（例如，通过DW_CFA_undefined定义），那就没有返回地址，也没有调用地址，并且调用帧的虚拟展开已完成。
 
@@ -258,14 +258,14 @@ CIE中规定R8是返回地址寄存器，该机型Motorola 88000规定函数调�
 
 在foo第一条指令执行之前，PC值为foo符号对应的内存地址：
 
-- DW_CFA_def_cfa(7,0) 规定CFA=[R7]+0，表示foo的标准帧地址CFA就是调用方的栈指针值，即R7的值（此时 `R7=R7-<fs>`，此时还没有执行，还没有为foo分配栈帧），得到了 `foo [R7]+0`；
+- DW_CFA_def_cfa(7,0) 规定CFA=[R7]+0，表示foo的标准帧地址CFA就是调用方的栈指针值，即R7的值（此时还没有执行，还没有为foo分配栈帧），得到了 `foo [R7]+0`；
 
   > ps：一般是函数调用指令，如call，将返回地址（PC值）push到调用栈作为后续函数执行完成后的返回地址。
   >
 - DW_CFA_same_value(0) 规定R0寄存器总是0，使用same unwind规则，也可以理解，得到了 `foo [R7]+0 s`；
-- DW_CFA_undefined(1)/(2)/(3) 规定R1/R2/R3寄存器使用undefined unwind规则，R2、R3因为是无需保存的临时寄存器，所以使用undefined规则无可厚非，而R1实际上是保存返回地址的，这个程序中实际上没有将R1用作其他木目的，所以也是undefined。这样就得到了 `foo [R7]+0 s u u u`；
+- DW_CFA_undefined(1)/(2)/(3) 规定R1/R2/R3寄存器使用undefined unwind规则，R2、R3因为是无需保存的临时寄存器，所以使用undefined规则无可厚非，R1同样不用为调用方保存，上一帧的R1无法恢复，所以也是undefined。调用时返回地址放在R1中，那是后面R8列要表示的值，不是上一帧的R1。这样就得到了 `foo [R7]+0 s u u u`；
 
-  > 如果prologue后面代码有用到R1的话，epilogue一定会有其他unwind规则来恢复，但是没有，说明根本就没有使用到R1；
+  > epilogue会把返回地址重新载入R1，但图64里R1列始终是u。变的是R8列的规则，不是调用方原来的R1。
   >
 - DW_CFA_same_value(4)/(5)/(6) 规定R4/R5/R6寄存器使用same unwind规则，R4、R5、R6都是需要保存状态的寄存器，所以这里使用same unwind规则。这样就得到了 `foo [R7]+0 s u u u s s s`；
 - R7本来是保存栈指针值，它也比较特殊，架构ABI委员会规定它和CFA相同，这里用architecutural unwind规则，得到了 `foo [R7]+0 s u u u s s s a`；
@@ -312,7 +312,7 @@ CFI信息表第一行：`foo [R7]+0 s u u u s s s a r1`，它表示PC=foo处地�
 
   DW_CFA_advance_loc(1)、DW_CFA_offset(8,1)，DW_CFA_advance_loc(1)就是将指令地址偏移量增加 `code_alignment_factor * 1 = 4 * 1`，也就是addr = foo+8。DW_CFA_offset(8,1)表示R8寄存器存储在 `当前CFA+偏移量data_alignment_factor * 1 = CFA + (-4) * 1 = CFA-4`的地方，也就是unwind rule变成了c-4。
 
-  这样我们就得到了CFI表第二行 `foo+8 [R7]+fs s u u u s s s a c-4`。
+  这样我们就得到了CFI表第三行 `foo+8 [R7]+fs s u u u s s s a c-4`。
 
   > data_alignment_factor=-4，这个在CIE中有定义。
   >
@@ -322,7 +322,7 @@ CFI信息表第一行：`foo [R7]+0 s u u u s s s a r1`，它表示PC=foo处地�
 
   DW_CFA_advance_loc(1)、DW_CFA_offset(6,2)，表示指令地址 `addr+=code_alignment_factor * 1`，即foo+12，并且R6的值存储在 `当前CFA+data_alignment_factor*2 = CFA+(-4)*2 = CFA-8`的位置，CFA-8表示的刚好是foo栈帧4~8节的位置。
 
-  这样我们就得到了CFI表第三行 `foo+12 [R7]+fs s u u u s s c-8 a c-4`。
+  这样我们就得到了CFI表第四行 `foo+12 [R7]+fs s u u u s s c-8 a c-4`。
 - ...
 - 其他汇编指令对应的FDE中的操作以及解释，就不一一列举了，大体上就是按照上面这个方式来。
 
