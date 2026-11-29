@@ -156,9 +156,7 @@ v2 的特殊操作码做到第 4 步为止，并且第 2 步只改 `address`。�
 **计算特殊操作码的公式如下。** DWARF v4 用头部的 `line_base`、`line_range`、`opcode_base`，把行号增量和 `operation advance` 编进一个字节：
 
 ```
-opcode = (desired line increment - line_base)
-         + (line_range * operation advance)
-         + opcode_base
+opcode = (desired line increment - line_base) + (line_range * operation advance) + opcode_base
 ```
 
 算得的操作码大于 255 时，也改用标准操作码。地址可以先用 `DW_LNS_advance_pc` 单独向前推进，再另发一条特殊操作码向行号表录入一行。`maximum_operations_per_instruction` 为 1 时，`operation advance` 等于地址相差的字节数除以 `minimum_instruction_length`，得到的就是操作指针要前进的距离。后文例子里，0x239 到 0x23c 相差 3 个字节、中间有两条指令，`operation advance` 取 3。
@@ -170,12 +168,11 @@ adjusted opcode = opcode - opcode_base
 operation advance = adjusted opcode / line_range
 line increment = line_base + (adjusted opcode % line_range)
 
-new address = address
-              + minimum_instruction_length
-                * ((op_index + operation advance)
-                   / maximum_operations_per_instruction)
-new op_index = (op_index + operation advance)
-               % maximum_operations_per_instruction
+new address = address +
+			minimum_instruction_length *
+			((op_index + operation advance) / maximum_operations_per_instruction)
+
+new op_index = (op_index + operation advance) % maximum_operations_per_instruction
 ```
 
 `maximum_operations_per_instruction` 为 1 时，`op_index` 恒为 0，地址计算与 DWARF v3 相同：地址增量等于 `operation advance * minimum_instruction_length`。v2 和 v3 的公式里这个量叫 address advance，定义就是地址字节增量除以 `minimum_instruction_length`，没有 `op_index`。
