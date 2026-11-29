@@ -6,7 +6,7 @@
 
 算出的规范帧地址、返回地址和寄存器值放在调试器自己的数据中，进程的寄存器保持原样。有了这些值，再结合第 8.4 节里变量的位置描述，调试器就可以读取这一帧的参数和局部变量。
 
-DWARF 把调用帧信息编码在 `.debug_frame` 中。ELF/Linux 上还有供运行时展开使用的 `.eh_frame`。两节都由公共信息条目（Common Information Entry，CIE）和帧描述条目（Frame Description Entry，FDE）组成。标准调用帧指令的编码相同，头部约定在「`.debug_frame` 与 `.eh_frame`」一节说明。
+DWARF 把调用帧信息编码在 `.debug_frame` 中。ELF/Linux 上还有供运行时展开使用的 `.eh_frame`。两节都由公共信息条目（Common Information Entry，CIE）和帧描述条目（Frame Description Entry，FDE）组成。标准调用帧指令的编码相同，头部约定在后面的 `.debug_frame` 与 `.eh_frame` 一节说明。
 
 ### 调用栈展开
 
@@ -42,7 +42,7 @@ gdb 的 `bt` 列出调用帧，`frame N` 选中其中一帧，走的就是上面
 
 #### 与体系结构无关时要处理的情形
 
-把「寄存器保存在何处、如何计算上一帧的 CFA 和代码位置」编码成与体系结构无关的形式时，DWARF v4 第 6.4 节要求考虑下面这些情形：
+把寄存器保存在何处、如何计算上一帧的 CFA 和代码位置编码成与体系结构无关的形式时，DWARF v4 第 6.4 节要求考虑下面这些情形：
 
 - 序言和后记可以分处函数的开头和结尾，也可以分散在函数体内。后记会被复制到每一处返回；编译器也会把寄存器的保存和恢复拆开，移到函数体内真正用到它们的位置；
 - 编译器管理调用帧的方式不同。有的使用帧指针寄存器（frame pointer），有的不使用；
@@ -61,7 +61,7 @@ DWARF 用一套与体系结构无关的基本要素来支持虚拟展开，记�
 <img src="assets/image-20191229130341692.png" alt="image-20191229130341692" style="zoom:5%;" />
 
 - 第 1 列是指令地址，覆盖程序中每个含有代码的位置。在共享库中，这个地址是相对对象加载基址的偏移；
-- 第 2 列是 CFA。计算规则或者是「寄存器加有符号偏移」，或者是一条 DWARF 表达式。DWARF v2 只有前一种；用表达式计算 CFA 从 DWARF v3 起允许；
+- 第 2 列是 CFA。计算规则或者是寄存器加有符号偏移，或者是一条 DWARF 表达式。DWARF v2 只有前一种；用表达式计算 CFA 从 DWARF v3 起允许；
 - 其余各列以寄存器编号为表头，其中可以包括程序计数器和栈指针这类在特定体系结构上有专门身份的寄存器。具体哪一列对应哪一个寄存器，由 augmenter 规定。格中的规则说明该寄存器是否被保存，以及如何取得它在上一帧中的值。
 
 寄存器规则如下。
@@ -122,10 +122,10 @@ DWARF v2 的 CIE 在 augmentation 之后直接是 `code_alignment_factor`，`ret
 
 #### 帧描述条目（FDE）
 
-一个 FDE 描述一段连续的指令地址。FDE 的长度字段把该条目称为这个函数的头部和指令流。函数代码的地址连续时，一个函数用一个 FDE 描述。地址范围不连续时，同一函数可以有多个 CIE 和多个 FDE，分别对应各段代码（DWARF v4 第 6.4.1 节）。
+一个 FDE 描述一段连续的指令地址。函数代码的地址连续时，一个函数用一个 FDE 描述。地址范围不连续时，同一函数可以有多个 FDE，分别对应各段代码（DWARF v4 第 6.4.1 节）。
 
 1. length（初始长度）。常量，表示该函数对应的头部和指令流的字节数，不包含该字段本身。32 位与 64 位格式的区分方式与 CIE 相同。长度字段所占字节数加上 length 的值，必须是地址大小的整数倍；这里的地址大小取它所引用的 CIE 中的定义；
-2. CIE_pointer（4 字节或 8 字节）。常量，在 `.debug_frame` 中是所引用 CIE 相对该节起点的偏移。`.eh_frame` 中的含义见「`.debug_frame` 与 `.eh_frame`」；
+2. CIE_pointer（4 字节或 8 字节）。常量，在 `.debug_frame` 中是所引用 CIE 相对该节起点的偏移。`.eh_frame` 中的含义见上一小节；
 3. initial_location（目标地址；`segment_size` 非 0 时前面还有段选择器）。本条目第一行对应的指令地址。段选择器的长度等于所引用 CIE 的 `segment_size`；
 4. address_range（目标地址宽度的常量）。本 FDE 所描述的程序指令占多少字节；
 5. instructions（ubyte 序列）。定义表行的指令序列，下一节说明；
@@ -147,7 +147,7 @@ DWARF v2 已经定义了建立表行的指令、用寄存器加偏移定义 CFA 
 
 2. `DW_CFA_advance_loc`
 
-   操作数编码在操作码的低 6 位，是一个常数增量，取值 0 至 63。新行的地址等于当前行的地址加上「增量 × `code_alignment_factor`」，其余各列先复制当前行。
+   操作数编码在操作码的低 6 位，是一个常数增量，取值 0 至 63。新行的地址等于当前行的地址加上增量 × `code_alignment_factor`，其余各列先复制当前行。
 
 3. `DW_CFA_advance_loc1`
 
@@ -169,19 +169,19 @@ DWARF v2 已经定义了建立表行的指令、用寄存器加偏移定义 CFA 
 
 2. `DW_CFA_def_cfa_sf`
 
-   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_def_cfa` 的差别只在第二个操作数：它是有符号的，并且实际偏移等于「操作数 × `data_alignment_factor`」。
+   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_def_cfa` 的差别只在第二个操作数：它是有符号的，并且实际偏移等于操作数 × `data_alignment_factor`。
 
 3. `DW_CFA_def_cfa_register`
 
-   操作数是一个无符号 LEB128，表示寄存器号。当前 CFA 规则改用这个寄存器，偏移保持不变。只有当前 CFA 规则是「寄存器加偏移」时，这条指令才有效。
+   操作数是一个无符号 LEB128，表示寄存器号。当前 CFA 规则改用这个寄存器，偏移保持不变。只有当前 CFA 规则是寄存器加偏移时，这条指令才有效。
 
 4. `DW_CFA_def_cfa_offset`
 
-   操作数是一个无符号 LEB128，表示未提取公因子的偏移。当前 CFA 规则改用这个偏移，寄存器保持不变。只有当前 CFA 规则是「寄存器加偏移」时，这条指令才有效。
+   操作数是一个无符号 LEB128，表示未提取公因子的偏移。当前 CFA 规则改用这个偏移，寄存器保持不变。只有当前 CFA 规则是寄存器加偏移时，这条指令才有效。
 
 5. `DW_CFA_def_cfa_offset_sf`
 
-   操作数是一个有符号 LEB128，表示已提取公因子的偏移。与 `DW_CFA_def_cfa_offset` 的差别是：操作数有符号，实际偏移等于「操作数 × `data_alignment_factor`」。只有当前 CFA 规则是「寄存器加偏移」时，这条指令才有效。
+   操作数是一个有符号 LEB128，表示已提取公因子的偏移。与 `DW_CFA_def_cfa_offset` 的差别是：操作数有符号，实际偏移等于操作数 × `data_alignment_factor`。只有当前 CFA 规则是寄存器加偏移时，这条指令才有效。
 
 6. `DW_CFA_def_cfa_expression`
 
@@ -199,7 +199,7 @@ DWARF v2 已经定义了建立表行的指令、用寄存器加偏移定义 CFA 
 
 3. `DW_CFA_offset`
 
-   寄存器号编码在操作码的低 6 位，因此这条指令只能表示 0 至 63 号寄存器。另一个操作数是无符号 LEB128，表示已提取公因子的偏移。该寄存器的规则改为 offset(N)，N 等于「操作数 × `data_alignment_factor`」。
+   寄存器号编码在操作码的低 6 位，因此这条指令只能表示 0 至 63 号寄存器。另一个操作数是无符号 LEB128，表示已提取公因子的偏移。该寄存器的规则改为 offset(N)，N 等于操作数 × `data_alignment_factor`。
 
 4. `DW_CFA_offset_extended`
 
@@ -207,15 +207,15 @@ DWARF v2 已经定义了建立表行的指令、用寄存器加偏移定义 CFA 
 
 5. `DW_CFA_offset_extended_sf`
 
-   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_offset_extended` 的差别是第二个操作数有符号。实际偏移等于「操作数 × `data_alignment_factor`」。
+   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_offset_extended` 的差别是第二个操作数有符号。实际偏移等于操作数 × `data_alignment_factor`。
 
 6. `DW_CFA_val_offset`
 
-   两个操作数都是无符号 LEB128，分别是寄存器号和已提取公因子的偏移。该寄存器的规则改为 val_offset(N)，N 等于「操作数 × `data_alignment_factor`」。
+   两个操作数都是无符号 LEB128，分别是寄存器号和已提取公因子的偏移。该寄存器的规则改为 val_offset(N)，N 等于操作数 × `data_alignment_factor`。
 
 7. `DW_CFA_val_offset_sf`
 
-   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_val_offset` 的差别是第二个操作数有符号。实际偏移等于「操作数 × `data_alignment_factor`」。
+   第一个操作数是表示寄存器号的无符号 LEB128，第二个是已提取公因子的有符号 LEB128 偏移。与 `DW_CFA_val_offset` 的差别是第二个操作数有符号。实际偏移等于操作数 × `data_alignment_factor`。
 
 8. `DW_CFA_register`
 
