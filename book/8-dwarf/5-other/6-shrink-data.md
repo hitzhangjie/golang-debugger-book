@@ -10,9 +10,9 @@ DWARF 的编码分散在规范的多章里，本书不把它们收成单独的�
 
 压缩发生在 ELF 和链接器这一层。DWARF 规范把调试信息的编码规定在编译单元、DIE 和各种表里，zlib 属于目标文件对调试节的后处理。Linux 上常见的做法，是用 zlib 压缩不参与加载的 `.debug_*` 节，并在节头置上 `SHF_COMPRESSED`。该标志的值是 `0x800`。装入内存的节带 `SHF_ALLOC`，调试节不参与加载，才可以带 `SHF_COMPRESSED`。`readelf -S` 的 Flags 列把这个标志显示为 `C`。7.2 节的节头表里，Flags 列的 `C` 就是它。
 
-64 位 ELF 里，被压缩的节以 `Elf64_Chdr` 开头，这个头占 32 字节。`ch_type` 为 `ELFCOMPRESS_ZLIB`（值为 1）时，头后面是 zlib 数据。`ch_size` 是解压后的字节数。`readelf -S` 显示的 Size 取节头里的 `sh_size`，也就是这一节在文件中的长度，包含压缩头和压缩后的字节。`readelf -t` 会另起一行写出算法、解压后长度和对齐。
+64 位 ELF 里，被压缩的节以 `Elf64_Chdr` 开头，这个头占 24 字节。`ch_type` 为 `ELFCOMPRESS_ZLIB`（值为 1）时，头后面是 zlib 数据。`ch_size` 是解压后的字节数。`readelf -S` 显示的 Size 取节头里的 `sh_size`，也就是这一节在文件中的长度，包含压缩头和压缩后的字节。`readelf -t` 会另起一行写出算法、解压后长度和对齐。
 
-Go 1.24 在 ELF 上默认压缩 DWARF。链接器选项 `-compressdwarf` 的默认值是 true。关闭的写法是 `go build -ldflags=-compressdwarf=false`。关闭之后节名仍是 `.debug_*`，Flags 为空，节内容是 DWARF 原文。内部链接时，只有压缩后更小的节会换成压缩形式；压缩后的长度不小于原文的节保持原样。`.debug_gdb_scripts` 只有 24 字节，64 位压缩头本身已经占 32 字节，所以它不带 `C`。
+Go 1.24 在 ELF 上默认压缩 DWARF。链接器选项 `-compressdwarf` 的默认值是 true。关闭的写法是 `go build -ldflags=-compressdwarf=false`。关闭之后节名仍是 `.debug_*`，Flags 为空，节内容是 DWARF 原文。内部链接时，只有压缩后更小的节会换成压缩形式；压缩后的长度不小于原文的节保持原样。`.debug_gdb_scripts` 只有 24 字节。压缩头是 24 字节，加上 zlib 数据后只会比原文更大，所以按前面的规则保持原样，不带 `C`。
 
 把节名改成 `.zdebug_*`、节头不设 `SHF_COMPRESSED`，是另一套标记。Go 1.24.13 在 ELF 上不使用这种节名，压缩与否都写在 `.debug_*` 里。下面的测量是 linux/amd64、`CGO_ENABLED=0`、`GOAMD64=v1` 的纯 Go 程序，默认 `-buildmode=exe`，走内部链接，压缩由 Go 链接器完成。产物没有 `.interp`，`readelf -h` 的 Type 为 `EXEC`，`file` 报告 statically linked。外部链接时，Go 在系统链接器支持的情况下传入 `--compress-debug-sections=zlib`，字节布局以那个链接器为准。
 
