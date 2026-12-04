@@ -31,7 +31,7 @@ gcc -gdwarf-4 -gstrict-dwarf -g3 -ffreestanding -DDEBUG=1 -c main.c -o main.o
 readelf --debug-dump=macro main.o
 ```
 
-`-g` 不写宏信息。同一套 GCC 上，`-gdwarf-4 -g3` 写出的是 DWARF v5 的 `.debug_macro`；加上 `-gstrict-dwarf` 才是 v4 的 `.debug_macinfo`。`-ffreestanding` 让 GCC 不要预先包含 `stdc-predef.h`，转储里的文件包含就只剩下 `#include "util.h"`。`-DDEBUG=1` 是写在源码外面的定义。
+`-gdwarf-4 -g` 不写宏信息。同一套 GCC 上，`-gdwarf-4 -g3` 写出的是 DWARF v5 的 `.debug_macro`；加上 `-gstrict-dwarf` 才是 v4 的 `.debug_macinfo`。`-ffreestanding` 让 GCC 不要预先包含 `stdc-predef.h`，转储里的文件包含就只剩下 `#include "util.h"`。`-DDEBUG=1` 是写在源码外面的定义。
 
 编译单元 DIE 的 `DW_AT_macro_info` 是指向 `.debug_macinfo` 的节内偏移，类别是 macptr，形式是 `DW_FORM_sec_offset`。这份编译单元的 Length 标成 32-bit，所以该偏移占 4 字节，值是 0，指向节的开头。64 位 DWARF 里占 8 字节。
 
@@ -39,7 +39,7 @@ readelf --debug-dump=macro main.o
     <2d>   DW_AT_macro_info  : 0
 ```
 
-一个编译单元在这一节里是一串条目，每条先是一个字节的类型码。`start_file` 里的文件编号要到同一编译单元的行号表里查名字。`readelf --debug-dump=line` 给出：
+文件编号对应同一编译单元行号表里的名字。`readelf --debug-dump=line` 给出：
 
 ```text
  The File Name Table (offset 0x1d):
@@ -48,7 +48,7 @@ readelf --debug-dump=macro main.o
   2	0	0	0	util.h
 ```
 
-`readelf --debug-dump=macro` 里，第一条 `start_file` 之前有 395 条 `DW_MACINFO_define`，行号都是 0。下面给转储编了号。第 1 行是其中第一条，第 2 行到第 394 行是其余的编译器预定义，格式相同，省略不抄。第 395 行起是命令行定义和源码里的条目，直到 readelf 文本转储的末尾。
+`readelf --debug-dump=macro` 里，第一条 `start_file` 之前有 395 条 `DW_MACINFO_define`，行号都是 0。第 1 行是其中第一条。第 2 行到第 394 行是其余的编译器预定义，格式相同，下面省略。第 395 行起是命令行定义和源码里的条目，直到文本转储的末尾。
 
 ```text
   1  DW_MACINFO_define - lineno : 0 macro : __STDC__ 1
@@ -63,14 +63,14 @@ readelf --debug-dump=macro main.o
 402  DW_MACINFO_end_file
 ```
 
-- 第 1 行是编译器自己补的 `__STDC__`。源码里没有这条定义，行号记 0，并且出现在本编译单元第一条 `start_file` 之前。`DW_MACINFO_define` 先写行号，再写一个直接放在条目里、以字节 0 结尾的字符串。普通宏的字符串是名字、一个空格、定义文本，这里就是 `__STDC__ 1`。第 2 行到第 394 行与第 1 行同类。
-- 第 395 行 `DEBUG 1` 来自命令行 `-DDEBUG=1`，字符串格式与第 1 行相同，仍然排在第一条 `start_file` 之前。这次 GCC 先写预定义，再写命令行上的 `-D`。条目的先后就是编译器处理这些指令的先后。
-- 第 396 行开始主源文件。行号 0、文件编号 1，对应文件名表里的 `main.c`。交给编译器的主源文件必须有一对 `start_file` 和 `end_file`，这一对里 `start_file` 的行号固定为 0。`main.c` 自己的定义、取消定义和包含记在第 396 行和第 402 行之间。
+- 第 1 行是编译器自己补的 `__STDC__`，源码里没有。行号为 0，排在本编译单元第一条 `start_file` 之前。第 2 行到第 394 行与它同类。
+- 第 395 行来自命令行 `-DDEBUG=1`，同样排在第一条 `start_file` 之前。这次 GCC 先写预定义，再写命令行上的 `-D`。条目的先后就是编译器处理这些指令的先后。
+- 第 396 行开始主源文件。行号 0、文件编号 1，对应文件名表里的 `main.c`。交给编译器的主源文件必须有一对 `start_file` 和 `end_file`，这一对里 `start_file` 的行号固定为 0。`main.c` 里的定义、取消定义和包含记在第 396 行和第 402 行之间。
 - 第 397 行对应 `main.c` 第 1 行的 `#include "util.h"`。文件编号 2 是 `util.h`。`start_file` 的两个操作数是包含所在的行号，以及行号表里的文件编号。
 - 第 398 行是 `util.h` 第 1 行的函数式宏。源码写成 `ADD(x, y)`，条目是 `ADD(x,y) ((x)+(y))`：名字和左括号之间没有空白，形参之间也没有空白，只用逗号隔开，右括号和定义文本之间恰好一个空格。
 - 第 399 行结束 `util.h`。`DW_MACINFO_end_file` 没有操作数。
-- 第 400 行是 `main.c` 第 3 行的普通宏 `MAX`。没有形参表，名字和定义文本之间恰好一个空格，所以字符串是 `MAX 100`。
-- 第 401 行是 `main.c` 第 9 行的 `#undef MAX`。`DW_MACINFO_undef` 的字符串里只有符号名 `MAX`。
+- 第 400 行是 `main.c` 第 3 行的普通宏 `MAX`。没有形参表，名字和定义文本之间恰好一个空格，字符串是 `MAX 100`。第 1 行和第 395 行也是这种字符串。
+- 第 401 行是 `main.c` 第 9 行的 `#undef MAX`。`DW_MACINFO_define` 和 `DW_MACINFO_undef` 都是先写行号，再写一个直接放在条目里、以字节 0 结尾的字符串。undef 的字符串里只有符号名，这里是 `MAX`。
 - 第 402 行结束主源文件 `main.c`。
 
 readelf 的文本转储不打印结束序列的类型码 0。`readelf -x .debug_macinfo` 里这一节的最后两个字节是 `04 00`：`0x04` 是第 402 行，`0x00` 结束本编译单元的条目序列，这条结束条目没有操作数。
