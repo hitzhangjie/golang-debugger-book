@@ -10,7 +10,7 @@ C 和 C++ 可以用宏替换源程序中的文本。宏可以定义在源文件�
 
 ### 在编译单元中的位置
 
-一个编译单元的宏信息存放在目标文件的 `.debug_macinfo` section 中。需要这份信息时，编译单元 DIE 带有 `DW_AT_macro_info` 属性（DWARF v4 的 3.1.1 节）。属性值是一个节偏移，类别为 macptr，形式为 `DW_FORM_sec_offset`。该偏移从 `.debug_macinfo` 的起点算起，指向这个编译单元宏信息的第一个字节。在 32 位 DWARF 格式中，这个偏移是 4 字节无符号整数；在 64 位 DWARF 格式中，它是 8 字节无符号整数（7.5.4 节）。可重定位目标文件里该偏移尚待重定位，可执行文件和共享对象里它已经完成重定位。
+一个编译单元的宏信息存放在目标文件的 `.debug_macinfo` section 中。需要这份信息时，编译单元 DIE 带有 `DW_AT_macro_info` 属性（DWARF v4 的 3.1.1 节）。属性值是一个节偏移，类别为 macptr，形式为 `DW_FORM_sec_offset`。该偏移从 `.debug_macinfo` 的起点算起，指向这个编译单元宏信息的第一个字节。在 32 位 DWARF 格式中，这个偏移是 4 字节无符号整数；在 64 位 DWARF 格式中，它是 8 字节无符号整数（7.4 节）。可重定位目标文件里该偏移尚待重定位，可执行文件和共享对象里它已经完成重定位。
 
 macptr 是 8.4 中指向宏信息 section 的那一类偏移。行号信息用的 `DW_AT_stmt_list` 同样是节偏移，形式也是 `DW_FORM_sec_offset`，类别则是 lineptr，指向 `.debug_line`。两个属性都只在编译单元 DIE 里保存起点，内容放在各自的 section 中。
 
