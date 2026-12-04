@@ -6,7 +6,7 @@ C 和 C++ 用宏替换源程序中的文本。宏可以定义在当前源文件�
 
 ### 条目与编码
 
-DWARF v4 把一个编译单元的宏信息放在 `.debug_macinfo` 中。编译单元 DIE 用 `DW_AT_macro_info` 指向本单元数据的第一个字节。这个属性的类别是 macptr，形式是 `DW_FORM_sec_offset`。32 位 DWARF 格式中该偏移占 4 字节，64 位格式中占 8 字节。它和 8.4 所说的 macptr、8.5.2 里 `DW_AT_stmt_list` 的 lineptr 一样，都是记在编译单元 DIE 上的节内偏移，分别指向宏信息 section 和 `.debug_line`。
+DWARF v4 把一个编译单元的宏信息放在 `.debug_macinfo` 中。编译单元 DIE 的 `DW_AT_macro_info` 是一个节内偏移，指向本单元数据的第一个字节。属性类别是 macptr，形式是 `DW_FORM_sec_offset`。32 位 DWARF 格式中该偏移占 4 字节，64 位格式中占 8 字节。
 
 每个编译单元的内容是一串 macinfo 条目。每条条目由一个类型码和至多两个操作数组成，类型码占一个字节。序列以类型码为 0 的条目结束，这条结束条目没有操作数。类型有五种：`DW_MACINFO_define` 表示宏定义，`DW_MACINFO_undef` 表示取消定义，`DW_MACINFO_start_file` 表示开始一次源文件包含，`DW_MACINFO_end_file` 表示当前包含结束，`DW_MACINFO_vendor_ext` 表示厂商自己的宏信息指令。`DW_MACINFO_vendor_ext` 的两个操作数是一个常量和一个以 NUL 结尾的字符串，含义由实现定义；消费者应当忽略自己不理解的这种条目。下面的例子没有这种条目。
 
