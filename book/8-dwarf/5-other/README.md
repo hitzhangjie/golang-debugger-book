@@ -52,9 +52,9 @@ DWARF不同类型的数据需要考虑编码方式以减少存储占用，除了
 
 DWARF定义了一种可变长度的整数编码，总称**Little Endian Base 128**（LEB128）：无符号整数为ULEB128，有符号整数为SLEB128。LEB128可以压缩占用的字节来表示整数值，对于小整数值比较多的情况下，无疑会节省存储空间。关于LEB128的内容，可以参考Wiki: https://en.wikipedia.org/wiki/LEB128。
 
-#### 压缩DWARF数据（Shrinking DWARF data）
+#### 缩小DWARF数据（Shrinking DWARF data）
 
-与DWARF v1相比，DWARF v2起使用的编码方案大大减少了调试信息的大小。尽管如此，编译器生成的调试信息仍然很大，通常大于可执行代码和数据的存储占用。在DWARF标准的编码方案之外，还可以在目标文件层面对调试节做压缩，例如使用zlib。
+LEB128 已在 8.5.5 介绍，DIE 的编码见 8.4.4，规范第 6 章的几张表见 8.5.1 至 8.5.4。规范第 7 章 Data Representation 还规定了属性形式等表示方法，本书不按该章展开。从 DWARF v2 起，标准自身的编码已经比 v1 更省空间，调试信息往往仍然很大。本节说明标准编码之外的做法：在 ELF 目标文件里用 zlib 压缩 `.debug_*` 节，节头设置 `SHF_COMPRESSED`（`readelf` 的 Flags 为 `C`），以及去掉调试信息之后文件还剩多少。Go 在 ELF 上默认压缩，`-ldflags=-compressdwarf=false` 可以关闭；`-ldflags=-w` 则不生成 DWARF。
 
 ### 其他debug sections
 
