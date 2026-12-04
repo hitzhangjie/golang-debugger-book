@@ -12,7 +12,7 @@
 
 Go 1.24 在 ELF 上由链接器默认压缩，选项 `-compressdwarf` 的默认值是 true。不需要压缩时，使用 `go build -ldflags=-compressdwarf=false`。
 
-压缩之后节名仍是 `.debug_*`。Go 1.24.13 的 ELF 产物不使用 `.zdebug_*` 这种旧节名。
+压缩之后节名仍是 `.debug_*`。Go 从 1.19 起，在 ELF 上不再生成旧式的 `.zdebug_*` 调试节，改用标准 gABI 压缩格式 `SHF_COMPRESSED`。
 
 ### 剥离与分离存储
 
