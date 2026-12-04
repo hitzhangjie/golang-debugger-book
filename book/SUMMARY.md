@@ -67,7 +67,7 @@
     * [8.5.3 调用帧信息](8-dwarf/5-other/3-call-frame-info.md)
     * [8.5.4 宏信息](8-dwarf/5-other/4-macro-info.md)
     * [8.5.5 变长数据](8-dwarf/5-other/5-varlen-data.md)
-    * [8.5.6 缩小DWARF数据](8-dwarf/5-other/6-shrink-data.md)
+    * [8.5.6 减少DWARF数据量](8-dwarf/5-other/6-shrink-data.md)
     * [8.5.7 ELF Sections](8-dwarf/5-other/7-elf-sections.md)
   * [8.6 DWARF数据是如何生成的](8-dwarf/6-dwarf-generation/README.md)
     * [8.6.1 如何跟踪DWARF生成过程](8-dwarf/6-dwarf-generation/1-trace.md)
