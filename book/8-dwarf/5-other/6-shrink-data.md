@@ -10,7 +10,7 @@
 
 压缩由链接器在写出目标文件时完成。它把已经生成的 `.debug_*` 节用 zlib 压过，再写回文件。DWARF 规范规定的是节里面的调试信息怎么编码，这一步是链接器对整节再做的处理。
 
-Go 1.24 在 ELF 上由链接器默认压缩，选项 `-compressdwarf` 的默认值是 true。不需要压缩时，使用 `go build -ldflags=-compressdwarf=false`。纯 Go 程序在 `CGO_ENABLED=0`、默认 `-buildmode=exe` 下走内部链接，由 Go 链接器自己压缩，并且只替换压完更小的节。外部链接时，Go 在系统链接器支持的情况下传入 `--compress-debug-sections=zlib`，由那个链接器压缩。
+Go 1.24 在 ELF 上由链接器默认压缩，选项 `-compressdwarf` 的默认值是 true。不需要压缩时，使用 `go build -ldflags=-compressdwarf=false`。
 
 压缩之后节名仍是 `.debug_*`。`readelf -S` 的 Flags 为 `C` 表示这一节已经压缩，7.2 节已经见过这个标志。关闭压缩后，节名不变，Flags 为空，节里是 DWARF 原文。Go 1.24.13 的 ELF 产物不使用 `.zdebug_*` 这种旧节名。下面用同一个程序看不压缩、默认压缩，以及剥离全部调试节之后的文件大小。
 
