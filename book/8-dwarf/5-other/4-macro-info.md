@@ -1,83 +1,22 @@
 ## 宏信息
 
-Go 语言没有 C 风格的宏，开发 Go 调试器也不需要处理宏信息。本章要介绍的是 DWARF 标准本身，所以本节仍按 DWARF v4 的 6.3 节说明宏信息如何表示。读者可以跳过本节，也可以把它当作延伸阅读。
+Go 语言没有 C 风格的宏，开发 Go 调试器也不需要处理宏信息。本节介绍的是 DWARF 标准本身，读者可以跳过，也可以把它当作延伸阅读。
 
-### 宏信息要保留的原文
+C 和 C++ 用宏替换源程序中的文本。宏可以定义在当前源文件里，也可以定义在被包含的文件里。这种宏不属于目标语言中的构造，DWARF 用来描述变量、类型和子程序的条目难以表示宏的定义，其余调试信息反映的是宏展开之后的源码。宏信息表(macro information table)把程序员写下的原文留在调试信息中。调试器可以据此显示一个宏的定义，也可以把宏对应回源语言里的写法。用户看到的仍是带宏的源文件，生成的代码对应展开之后的结果。
 
-大多数调试器很难显示和调试带宏的代码。用户看到的是带有宏的原始源文件，实际生成的代码对应的是宏展开之后的内容。DWARF 调试信息里包含程序中所定义宏的描述。这是一组很基本的信息，调试器可以用它显示一个宏的值，也可以把宏翻译成相应源语言中的写法。
+### 条目与编码
 
-C 和 C++ 可以用宏替换源程序中的文本。宏可以定义在源文件自身，也可以定义在该源文件所包含的另一个文件中。这种宏不属于目标语言中的构造，DWARF 用以描述变量、类型和子程序的语言构造难以表示宏的定义。其余调试信息反映的是宏展开完成之后的源码。宏信息表(macro information table)把程序员写下的原文保留在调试信息中。
+DWARF v4 把一个编译单元的宏信息放在 `.debug_macinfo` 中。编译单元 DIE 用 `DW_AT_macro_info` 指向本单元数据的第一个字节（3.1.1 节）。这个属性的类别是 macptr，形式是 `DW_FORM_sec_offset`。32 位 DWARF 格式中该偏移占 4 字节，64 位格式中占 8 字节（7.4 节）。它和 8.4 所说的 macptr、8.5.2 里 `DW_AT_stmt_list` 的 lineptr 一样，都是记在编译单元 DIE 上的节内偏移，分别指向宏信息 section 和 `.debug_line`。
 
-### 在编译单元中的位置
+每个编译单元的内容是一串 macinfo 条目。每条条目由一个类型码和至多两个操作数组成，类型码占一个字节。序列以类型码为 0 的条目结束，这条结束条目没有操作数。6.3.1 节规定了五种类型：`DW_MACINFO_define` 表示宏定义，`DW_MACINFO_undef` 表示取消定义，`DW_MACINFO_start_file` 表示开始一次源文件包含，`DW_MACINFO_end_file` 表示当前包含结束，`DW_MACINFO_vendor_ext` 表示厂商自己的宏信息指令。`DW_MACINFO_vendor_ext` 的两个操作数是一个常量和一个以 NUL 结尾的字符串，含义由实现定义；消费者应当忽略自己不理解的这种条目。下面的例子没有这种条目。
 
-一个编译单元的宏信息存放在目标文件的 `.debug_macinfo` section 中。需要这份信息时，编译单元 DIE 带有 `DW_AT_macro_info` 属性（DWARF v4 的 3.1.1 节）。属性值是一个节偏移，类别为 macptr，形式为 `DW_FORM_sec_offset`。该偏移从 `.debug_macinfo` 的起点算起，指向这个编译单元宏信息的第一个字节。在 32 位 DWARF 格式中，这个偏移是 4 字节无符号整数；在 64 位 DWARF 格式中，它是 8 字节无符号整数（7.4 节）。可重定位目标文件里该偏移尚待重定位，可执行文件和共享对象里它已经完成重定位。
+`DW_MACINFO_define` 和 `DW_MACINFO_undef` 的第一个操作数是行号，第二个操作数是直接放在条目中、以字节 0 结尾的字符串。undef 的字符串只有被取消定义的符号名。define 的字符串从宏名开始。函数式宏(function-like macro)紧接着写上包括括号在内的形参表：宏名和左括号之间没有空白，相邻形参之间也没有空白，形参只用逗号分隔，右括号和定义文本之间恰好有一个空格。普通宏(normal macro)没有形参表，宏名和定义文本之间恰好有一个空格。
 
-macptr 是 8.4 中指向宏信息 section 的那一类偏移。行号信息用的 `DW_AT_stmt_list` 同样是节偏移，形式也是 `DW_FORM_sec_offset`，类别则是 lineptr，指向 `.debug_line`。两个属性都只在编译单元 DIE 里保存起点，内容放在各自的 section 中。
+`DW_MACINFO_start_file` 的两个操作数是包含指令所在的行号，以及行号表中的文件编号。编号与 `.debug_line` 使用同一套（见 8.5.2），文件名放在行号表的文件项里。`DW_MACINFO_end_file` 没有操作数。生成者必须为提交给编译器的主源文件写一对 start_file 和 end_file，其中 start_file 的行号为 0，文件编号指向行号表里的主源文件（6.3.2 节）。该源文件中的定义、取消定义和包含记在这一对条目之间。
 
-### 条目序列
+源码文本之外的定义和取消定义，包括编译命令行上的选项和编译器自己补充的符号，应当各占一条 define 或 undef。表示这些编译选项的条目出现在该编译单元第一条 start_file 之前，行号为 0（6.3.3 节）。一个编译单元里的条目顺序与编译器处理相应指令的顺序相同；命令行选项之间保持交给编译器时的顺序，编译器隐式补充的定义、取消定义与命令行上的显式选项之间保持应有的相对顺序（6.3.4 节）。
 
-每个编译单元的宏信息是一串 macinfo 条目。每条条目由一个类型码和至多两个操作数组成。该编译单元的条目序列以一条类型码为 0 的条目结束，这条结束条目没有操作数。不同编译单元各有各的序列，`DW_AT_macro_info` 用来指到本单元那一条序列的起点。
-
-### 条目类型
-
-DWARF v4 的 6.3.1 节规定了五种 macinfo 类型：`DW_MACINFO_define` 表示宏定义，`DW_MACINFO_undef` 表示取消定义，`DW_MACINFO_start_file` 表示开始一次源文件包含，`DW_MACINFO_end_file` 表示当前包含结束，`DW_MACINFO_vendor_ext` 表示厂商自己的宏信息指令。
-
-#### 定义与取消定义
-
-`DW_MACINFO_define` 和 `DW_MACINFO_undef` 都有两个操作数。第一个操作数是行号。指令写在源文件中时，行号就是该指令所在行；不出现在源码文本中的定义和取消定义，行号记为 0，详见下文。第二个操作数是直接放在条目中的字符串，以 NUL（字节 0）结尾。
-
-`DW_MACINFO_undef` 的字符串就是被取消定义的预处理符号名。`#undef MAX` 对应的字符串是 `MAX`。
-
-`DW_MACINFO_define` 的字符串以所定义的宏名开头。带形参表的称为函数式宏(function-like macro)，形参表包括两边的括号；没有形参表的称为普通宏(normal macro)。宏名、形参表与定义文本之间的空白按下面的规则放置。
-
-函数式宏的操作数字符串依次为宏名、左括号、形参表、右括号、一个空格、定义文本。宏名与左括号之间没有空白字符。相邻形参之间没有空白字符，形参只用逗号分隔。右括号与定义文本之间的空格恰好一个。`#define ADD(x,y) ((x)+(y))` 的字符串是 `ADD(x,y) ((x)+(y))`。形参表可以是空的，括号仍然保留，`#define F() 1` 的字符串是 `F() 1`。
-
-普通宏没有形参表。宏名与定义文本之间恰好有一个空格。`#define MAX 100` 的字符串是 `MAX 100`。
-
-#### 文件包含的开始与结束
-
-`DW_MACINFO_start_file` 也有两个操作数。第一个操作数是包含指令所在的源码行号。提交给编译器的主源文件不对应某条包含指令，它的行号记为 0，见下文。第二个操作数是源文件名索引，对应该编译单元行号表中的文件编号，与 `.debug_line` 使用同一套编号（见 8.5.2）。这个编号间接给出文件名：名字放在行号表的文件项里，条目只保存编号。
-
-`DW_MACINFO_end_file` 没有操作数。它的出现表示当前这一次源文件包含结束。
-
-包含可以嵌套。编译器进入一个被包含文件时记一条 `DW_MACINFO_start_file`，处理完该文件时记一条 `DW_MACINFO_end_file`，因此内层包含先结束。主源文件某一行写着 `#include "util.h"` 时，这一行对应一条 `DW_MACINFO_start_file`：行号是该行的行号，文件编号指向行号表中的 `util.h`。`util.h` 里的定义和取消定义记在这条 `DW_MACINFO_start_file` 与配对的 `DW_MACINFO_end_file` 之间。
-
-#### 厂商扩展
-
-`DW_MACINFO_vendor_ext` 有两个操作数。第一个是常量，第二个是以 NUL 结尾的字符串。标准有意不规定这两个操作数的含义，由实现自己定义。消费者必须能够忽略自己不理解的 `DW_MACINFO_vendor_ext` 条目（6.3.1.4 节；厂商扩展的一般约定见 7.1 节）。
-
-### 主源文件
-
-生成者必须为提交给编译器的那个源文件生成 `DW_MACINFO_start_file` 和 `DW_MACINFO_end_file`（6.3.2 节）。这条 `DW_MACINFO_start_file` 的行号操作数为 0，文件编号指向行号表中主源文件的那一项。
-
-该源文件中的定义、取消定义和文件包含，都记在这一对条目之间。
-
-### 命令行与源码之外的定义
-
-编译过程中处理到的每一条定义指令和取消定义指令，都有对应的 `DW_MACINFO_define` 或 `DW_MACINFO_undef`。除此之外，预处理符号还可以不经过已编译源码文本中的定义或取消定义指令，而由其他途径定义或取消定义。对每一个这样的符号，生成者应当再生成一条 `DW_MACINFO_define` 或 `DW_MACINFO_undef`（6.3.3 节）。调用编译器时由命令行选项产生的定义和取消定义属于这一类，每一项单独占一条条目。编译器在命令行之外自己补充的定义和取消定义，同样要生成条目。
-
-表示这些编译选项的 `DW_MACINFO_define` 和 `DW_MACINFO_undef` 出现在该编译单元第一条 `DW_MACINFO_start_file` 之前，行号操作数为 0。字符串仍按定义条目和取消定义条目的规则编码。`-DMAX=100` 得到的字符串是 `MAX 100`，`-UMAX` 得到的字符串是 `MAX`。
-
-### 条目顺序
-
-同一编译单元在 `.debug_macinfo` 中的 macinfo 条目，排列顺序与编译器处理相应指令的顺序相同（6.3.4 节）。表示命令行选项的条目，顺序与这些选项交给编译器时的顺序相同。编译器隐式补充的定义和取消定义，彼此之间以及与用户在命令行上显式给出的定义和取消定义之间，也按应有的相对顺序出现。
-
-把命令行、主源文件和一层包含放在一起，序列的形状如下。源码里没有包含时，就没有内层那一对 `DW_MACINFO_start_file` 与 `DW_MACINFO_end_file`；没有命令行或隐式定义时，序列直接从主源文件的 `DW_MACINFO_start_file` 开始。
-
-```text
-DW_MACINFO_define / DW_MACINFO_undef    行号 0；命令行与编译器隐式定义按相对顺序排在第一条 start_file 之前
-DW_MACINFO_start_file                   行号 0，文件编号为主源文件
-    DW_MACINFO_define / DW_MACINFO_undef
-    DW_MACINFO_start_file               行号为包含指令所在行，文件编号为被包含文件
-        被包含文件中的条目
-    DW_MACINFO_end_file
-DW_MACINFO_end_file                     主源文件结束
-0                                       本编译单元的序列在此结束
-```
-
-### 编码
-
-macinfo 类型码占一个字节。各类型的编码在 DWARF v4 的 7.22 节（图 39）中规定如下。
+类型码的数值在 7.22 节（图 39）中规定如下。行号、文件编号和 `DW_MACINFO_vendor_ext` 的常量使用无符号 LEB128（ULEB128），编码方法见 8.5.5。类型码 0 用来结束序列，图 39 不给它类型名。
 
 | 类型名 | 编码 | 操作数 |
 | --- | --- | --- |
@@ -87,12 +26,79 @@ macinfo 类型码占一个字节。各类型的编码在 DWARF v4 的 7.22 节�
 | `DW_MACINFO_end_file` | `0x04` | 无 |
 | `DW_MACINFO_vendor_ext` | `0xff` | 常量，以 NUL 结尾的字符串 |
 
-每个条目的第一个字节是类型码。行号、文件编号，以及 `DW_MACINFO_vendor_ext` 的常量，都编码为无符号 LEB128（ULEB128）。字符串由正文各字节接上一个值为 0 的结束字节组成。ULEB128 如何把整数收成若干字节，见 8.5.5。
+### 编译示例
 
-结束本编译单元序列的那一条，类型码字节为 0，后面不跟操作数。类型码 0 用来标出序列的末尾，图 39 只给上表五种类型规定了编码。
+下面用 GCC 实际生成一份 DWARF v4 宏信息。头文件 `util.h` 只有一行：
+
+```c
+#define ADD(x, y) ((x)+(y))
+```
+
+主源文件 `main.c` 如下。第 1 行是包含，第 3 行定义普通宏，第 9 行取消该定义。
+
+```c
+#include "util.h"
+
+#define MAX 100
+
+int main(void) {
+    return ADD(1, MAX);
+}
+
+#undef MAX
+```
+
+在这两个文件所在的目录中编译并转储。编译器是 GCC 13.3.0（`gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`），转储工具是 GNU readelf 2.42（GNU Binutils for Ubuntu）。
+
+```text
+gcc -gdwarf-4 -gstrict-dwarf -g3 -ffreestanding -DDEBUG=1 -c main.c -o main.o
+readelf --debug-dump=macro main.o
+```
+
+同一套 GCC 上，`-gdwarf-4 -g` 不写出宏信息节；`-gdwarf-4 -g3` 写出的是 `.debug_macro`。命令里的 `-gstrict-dwarf` 使这份目标文件使用 `.debug_macinfo`，编译单元带有 `DW_AT_macro_info`。`-ffreestanding` 使 GCC 不预先包含 `stdc-predef.h`，转储中的文件包含只对应源码里的 `#include "util.h"`。
+
+`readelf -S` 可以看到 `.debug_macinfo`。`.debug_info` 中该编译单元的版本是 4，单元头把 Length 标为 32-bit，因此这里的节偏移按 7.4 节占 4 字节，属性值指向节的起点：
+
+```text
+    <2d>   DW_AT_macro_info  : 0
+```
+
+`DW_MACINFO_start_file` 的文件编号要到同一编译单元的行号表里查。`readelf --debug-dump=line` 给出的文件名表是：
+
+```text
+ The File Name Table (offset 0x1d):
+  Entry	Dir	Time	Size	Name
+  1	0	0	0	main.c
+  2	0	0	0	util.h
+```
+
+`readelf --debug-dump=macro` 的开头是：
+
+```text
+Contents of the .debug_macinfo section:
+
+ DW_MACINFO_define - lineno : 0 macro : __STDC__ 1
+```
+
+第一条 `DW_MACINFO_start_file` 之前共有 395 条 `DW_MACINFO_define`，行号都是 0。上面列出的是其中第一条，属于编译器自己补充的预定义。最后一条来自命令行 `-DDEBUG=1`。中间 393 条同样是编译器预定义，格式与第一条相同，这里不逐条抄录。从最后一条命令行定义起，直到 readelf 文本转储的末尾，输出是：
+
+```text
+ DW_MACINFO_define - lineno : 0 macro : DEBUG 1
+ DW_MACINFO_start_file - lineno: 0 filenum: 1
+ DW_MACINFO_start_file - lineno: 1 filenum: 2
+ DW_MACINFO_define - lineno : 1 macro : ADD(x,y) ((x)+(y))
+ DW_MACINFO_end_file
+ DW_MACINFO_define - lineno : 3 macro : MAX 100
+ DW_MACINFO_undef - lineno : 9 macro : MAX
+ DW_MACINFO_end_file
+```
+
+`DEBUG 1` 与源码里的普通宏使用同一套字符串：名字、一个空格、定义文本。它和前面那些编译器预定义都排在第一条 start_file 之前。这次 GCC 先写预定义，再写命令行上的 `-D`。
+
+下一条 start_file 的行号是 0、文件编号是 1，对应提交给编译器的主源文件 `main.c`。再下一条 start_file 的行号是 1、文件编号是 2，对应 `main.c` 第 1 行的 `#include "util.h"`。头文件第 1 行的函数式宏在源码里写成 `ADD(x, y)`，条目字符串是 `ADD(x,y) ((x)+(y))`：形参之间的空格没有保留，右括号和定义文本之间有一个空格。紧随的 end_file 结束 `util.h`。
+
+其后是 `main.c` 第 3 行的普通宏 `MAX 100`，以及第 9 行的 `#undef MAX`，字符串只有 `MAX`。转储中最后一条 `DW_MACINFO_end_file` 结束主源文件。
+
+readelf 的文本转储不打印结束序列的类型码 0。`readelf -x .debug_macinfo` 显示这一节的最后两个字节是 `04 00`：`0x04` 是主源文件的 `DW_MACINFO_end_file`，`0x00` 结束本编译单元的条目序列。
 
 从 DWARF v5 起，宏信息改存于更紧凑的 `.debug_macro`，编译单元用 `DW_AT_macros` 指向它。v5 的条目格式与本节不同，这里不展开。
-
-### 本节小结
-
-本节主要探讨了 DWARF v4 如何用 `.debug_macinfo` 把宏展开之前的原文保留下来，核心内容包括：编译单元以 `DW_AT_macro_info` 指向本单元的 macinfo 条目序列；条目分为定义、取消定义、文件包含的起止和厂商扩展，按编译器的处理顺序排列，并以类型码 0 结束；定义字符串有固定的空白规则，命令行上的定义、取消定义以及主源文件的 `DW_MACINFO_start_file` 使用行号 0，行号、文件编号与厂商扩展常量使用无符号 LEB128。Go 调试器不必实现这部分。本节内容为读者学习 8.5.5 的变长整数编码，以及后续各调试节在目标文件中的布局打下了基础。
