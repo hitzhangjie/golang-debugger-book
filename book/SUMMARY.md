@@ -64,7 +64,7 @@
   * [8.5 其他调试数据](8-dwarf/5-other/README.md)
     * [8.5.1 加速访问](8-dwarf/5-other/1-accelerated-access.md)
     * [8.5.2 行号表信息](8-dwarf/5-other/2-lineno-table.md)
-    * [8.5.3 调用栈帧信息](8-dwarf/5-other/3-callframe-info.md)
+    * [8.5.3 调用帧信息](8-dwarf/5-other/3-call-frame-info.md)
     * [8.5.4 宏信息](8-dwarf/5-other/4-macro-info.md)
     * [8.5.5 变长数据](8-dwarf/5-other/5-varlen-data.md)
     * [8.5.6 压缩DWARF数据](8-dwarf/5-other/6-shrink-data.md)
