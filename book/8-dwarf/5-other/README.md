@@ -54,7 +54,7 @@ DWARF定义了一种可变长度的整数编码，总称**Little Endian Base 128
 
 #### 减少DWARF数据量（Shrinking DWARF data）
 
-LEB128 已在 8.5.5 介绍，DIE 的编码见 8.4.4，规范第 6 章的几张表见 8.5.1 至 8.5.4。规范第 7 章 Data Representation 还规定了属性形式等表示方法，本书不按该章展开。从 DWARF v2 起，标准自身的编码已经比 v1 更省空间，调试信息往往仍然很大。本节说明标准编码之外的做法：在 ELF 目标文件里用 zlib 压缩 `.debug_*` 节，节头设置 `SHF_COMPRESSED`（`readelf` 的 Flags 为 `C`），以及去掉调试信息之后文件还剩多少。Go 在 ELF 上默认压缩，`-ldflags=-compressdwarf=false` 可以关闭；`-ldflags=-w` 则不生成 DWARF。
+LEB128（含 ULEB128 与 SLEB128）已在 8.5.5 介绍。DWARF 还有其他编码方法，本书不在这里展开。从 DWARF v2 起，标准自身的编码已经比 v1 更省空间，调试信息往往仍然很大。本节说明标准编码之外的做法：在 ELF 目标文件里用 zlib 压缩 `.debug_*` 节，节头设置 `SHF_COMPRESSED`（`readelf` 的 Flags 为 `C`），以及去掉调试信息之后文件还剩多少。Go 在 ELF 上默认压缩，`-ldflags=-compressdwarf=false` 可以关闭；`-ldflags=-w` 则不生成 DWARF。
 
 ### 其他debug sections
 
