@@ -12,7 +12,7 @@
 
 Go 1.24 在 ELF 上由链接器默认压缩，选项 `-compressdwarf` 的默认值是 true。不需要压缩时，使用 `go build -ldflags=-compressdwarf=false`。
 
-压缩之后节名仍是 `.debug_*`。`readelf -S` 的 Flags 为 `C` 表示这一节已经压缩，7.2 节已经见过这个标志。关闭压缩后，节名不变，Flags 为空，节里是 DWARF 原文。Go 1.24.13 的 ELF 产物不使用 `.zdebug_*` 这种旧节名。下面用同一个程序看不压缩、默认压缩，以及剥离全部调试节之后的文件大小。
+Go 1.24 的 ELF 产物里，压缩与否，节名都是 `.debug_*`。更早的版本用 `.zdebug_*` 表示已压缩。下面用同一个程序看不压缩、默认压缩，以及剥离全部调试节之后的文件大小。
 
 ### 同一个程序的体积
 
@@ -35,13 +35,9 @@ go 1.24.0
 ```
 
 ```bash
-$ CGO_ENABLED=0 GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags=-compressdwarf=false -o hello.nocompress .
-$ CGO_ENABLED=0 GOAMD64=v1 go build -trimpath -buildvcs=false -o hello.default .
+$ GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags=-compressdwarf=false -o hello.nocompress .
+$ GOAMD64=v1 go build -trimpath -buildvcs=false -o hello.default .
 $ objcopy --strip-debug hello.default hello.stripped
-$ wc -c hello.nocompress hello.default hello.stripped
- 3732575 hello.nocompress
- 2208759 hello.default
- 1542696 hello.stripped
 ```
 
-不压缩时文件为 3732575 字节，默认压缩后为 2208759 字节，去掉全部调试节后为 1542696 字节。
+不压缩时 `hello.nocompress` 约为 3.56MB，默认压缩后 `hello.default` 约为 2.11MB，去掉全部调试节后 `hello.stripped` 约为 1.47MB。
