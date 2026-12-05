@@ -5,7 +5,7 @@ deploy := https://github.com/hitzhangjie/debugger101.io
 tmpdir := /tmp/debugger101.io
 book := book
 
-.PHONY: english chinese .ensure-gitbook stat clean deploy
+.PHONY: english chinese .ensure-gitbook stat statx clean deploy
 
 PWD := $(shell pwd -P)
 
@@ -22,9 +22,14 @@ chinese: .ensure-gitbook
 # docker run --name gitbook --rm -v ${PWD}/book:/root/gitbook hitzhangjie/gitbook-cli:latest gitbook install .
 # docker run --name gitbook --rm -v ${PWD}/book:/root/gitbook -p 4000:4000 -p 35729:35729 hitzhangjie/gitbook-cli:latest gitbook serve .
 
+# 旧口径：wc -m 字符数（含 Markdown 标记、代码、空白）
 stat:
 	@echo "Chinese version, words: ${chineseWordsCnt}"
 #	@echo "English version, words: ${englishWordsCnt}"
+
+# 完整口径：按 SUMMARY.md 章节结构统计，代码与正文分开
+statx:
+	@python3 scripts/wordcount.py
 
 # pdfchinese:
 # 	@echo "Warn: must do it mannually so far for lack of proper docker image,"

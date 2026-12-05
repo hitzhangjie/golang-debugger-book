@@ -59,8 +59,6 @@ git bisect bad
 
 ```bash
 # 最终会显示类似这样的内容：
-```
-
 bisect run failed:
 c94218e7b5d390a6c6eb7f3f7aaf5aa92e0bddd2 is the first bad commit
 commit c94218e7b5d390a6c6eb7f3f7aaf5aa92e0bddd2

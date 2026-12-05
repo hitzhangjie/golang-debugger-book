@@ -1,4 +1,6 @@
 **/.DS_Store
 **/_book/
 **/node_modules/
+**/__pycache__/
+*.pyc
 debugger101.io

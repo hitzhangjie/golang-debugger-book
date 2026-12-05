@@ -5,7 +5,6 @@
 在调试进程时，我们经常需要等待目标进程启动后再附加调试器。`waitfor` 机制提供了一种灵活的方式来等待进程启动，它通过匹配进程名称前缀来实现。本文将详细解释这个功能在调试器中是如何工作的。
 
 ```bash
-```bash
 $ tinydbg help attach
 Attach to an already running process and begin debugging it.
 
