@@ -89,6 +89,6 @@ readelf 的文本转储不打印结束序列的类型码 0。`readelf -x .debug_
 
 ### 本节小结
 
-本节主要探讨了 DWARF 如何把宏的原文留在调试信息中，核心内容包括：Go 没有 C 风格的宏，开发 Go 调试器也不需要处理宏信息，本节可以跳过，或当作延伸阅读；DWARF v4 把宏信息放在 `.debug_macinfo` 中，编译单元 DIE 的 `DW_AT_macro_info` 是指向该节的节内偏移，类别是 macptr，形式是 `DW_FORM_sec_offset`，32 位 DWARF 中占 4 字节，64 位中占 8 字节；`start_file` 的文件编号对应行号表里的文件名；编译器预定义和命令行上的定义出现在第一条 `start_file` 之前，行号为 0；条目由类型码和操作数组成，类型有 `DW_MACINFO_define`、`DW_MACINFO_undef`、`DW_MACINFO_start_file`、`DW_MACINFO_end_file` 和 `DW_MACINFO_vendor_ext`，序列以类型码 0 结束；在 GCC 13.3.0 上，`-gdwarf-4 -g` 不写宏信息，`-gdwarf-4 -g3` 写出 DWARF v5 的 `.debug_macro`，加上 `-gstrict-dwarf` 才得到 v4 的 `.debug_macinfo`。从 DWARF v5 起，宏信息改存于 `.debug_macro`，编译单元用 `DW_AT_macros` 指向它，v5 的条目格式这里不展开。本节内容为读者学习后续的变长整数编码打下了基础。
+本节介绍了 DWARF v4 的宏信息，也就是把程序员写下的宏原文留在调试信息里。Go 没有 C 风格的宏，开发 Go 调试器时不必处理这部分。条目里的行号、文件编号和厂商扩展常量使用无符号 LEB128。下一节讲 DWARF 的变长整数编码 LEB128，包括无符号的 ULEB128 和有符号的 SLEB128。
 
 宏信息见 DWARF v4 标准第 6.3 节。
