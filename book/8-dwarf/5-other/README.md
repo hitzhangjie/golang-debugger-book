@@ -52,9 +52,9 @@ DWARF不同类型的数据需要考虑编码方式以减少存储占用，除了
 
 DWARF定义了一种可变长度的整数编码，总称**Little Endian Base 128**（LEB128）：无符号整数为ULEB128，有符号整数为SLEB128。LEB128可以压缩占用的字节来表示整数值，对于小整数值比较多的情况下，无疑会节省存储空间。关于LEB128的内容，可以参考Wiki: https://en.wikipedia.org/wiki/LEB128。
 
-#### 压缩DWARF数据（Shrinking DWARF data）
+#### 减少DWARF数据量的方法（Shrinking DWARF Data）
 
-与DWARF v1相比，DWARF v2起使用的编码方案大大减少了调试信息的大小。尽管如此，编译器生成的调试信息仍然很大，通常大于可执行代码和数据的存储占用。在DWARF标准的编码方案之外，还可以在目标文件层面对调试节做压缩，例如使用zlib。
+标准层面的办法，本书前面已经写过 LEB128、缩写表和行号表的操作码，属性形式不再展开。8.5.6 接着介绍另外两种减少数据量的措施：链接器用 zlib 压缩调试 section，以及剥离调试 section、把调试信息分开存放。同一个程序在不压缩、默认压缩、去掉全部调试 section 之后的文件大小和减少的比例见正文。
 
 ### 其他debug sections
 

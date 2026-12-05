@@ -1,48 +1,45 @@
-## 压缩DWARF数据
+## 减少DWARF数据量
 
-与DWARF v1相比，DWARF v2起使用的编码方案大大减少了调试信息的大小。尽管如此，编译器生成的调试信息仍然很大，通常大于可执行代码和数据的存储占用。在DWARF标准的编码方案之外，还可以在目标文件层面对调试节做压缩，例如使用zlib。
+### 标准层面的方法
 
-下面是一个生产环境服务（编译后大约147MB），即使采用了DWARF v4并且开启了DWARF数据压缩之后 (Flags==C），编译完也有147MB。构建后文件尺寸大，是多方面原因，比如这里的Go程序使用静态链接，符号表信息，调试信息也都有保留。
+本书前面已经写过 LEB128（含 ULEB128 与 SLEB128）、缩写表和行号表的操作码。属性形式不再展开。
 
-```bash
-root🦀 bin $ readelf -S grpc_admin_svr
-There are 36 section headers, starting at offset 0x238:
+与 DWARF v1 相比，从 v2 起，标准自身的编码已经明显减小了调试信息的体积。那些被替代的旧格式这里不再罗列。即便如此，编译器和链接器生成的调试信息往往仍然很大，常常大于可执行代码和数据本身。因此本节接着介绍另外两种减少数据量的措施：压缩减少数据量，以及剥离与分离存储。
 
-Section Headers:
-  [Nr] Name              Type             Address           Offset
-       Size              EntSize          Flags  Link  Info  Align
-       ...
-  [24] .debug_abbrev     PROGBITS         0000000000000000  0688d000
-       0000000000000135  0000000000000000   C       0     0     1
-  [25] .debug_line       PROGBITS         0000000000000000  0688d135
-       00000000006538d5  0000000000000000   C       0     0     1
-  [26] .debug_frame      PROGBITS         0000000000000000  06ee0a0a
-       000000000012ada4  0000000000000000   C       0     0     1
-  [27] .debug_gdb_script PROGBITS         0000000000000000  0700b7ae
-       0000000000000030  0000000000000000           0     0     1
-  [28] .debug_info       PROGBITS         0000000000000000  0700b7de
-       0000000000ace1cb  0000000000000000   C       0     0     1
-  [29] .debug_loc        PROGBITS         0000000000000000  07ad99a9
-       0000000000881add  0000000000000000   C       0     0     1
-  [30] .debug_ranges     PROGBITS         0000000000000000  0835b486
-       00000000004836ee  0000000000000000   C       0     0     1
-  ...
+### 压缩减少数据量
+
+压缩由链接器在写出目标文件时完成。它把已经生成的 `.debug_*` section 用 zlib 压缩，再写回文件。DWARF 规范规定的是 section 里面的调试信息怎么编码，这一步是链接器对整个 section 再做的处理。
+
+Go 1.24 在 ELF 上由链接器默认压缩，选项 `-compressdwarf` 的默认值是 true。不需要压缩时，使用 `go build -ldflags=-compressdwarf=false`。
+
+压缩之后 section 名仍是 `.debug_*`。Go 从 1.19 起，在 ELF 上不再生成旧式的 `.zdebug_*` 调试 section，改用标准 gABI 压缩格式 `SHF_COMPRESSED`。
+
+### 剥离与分离存储
+
+`objcopy --strip-debug` 去掉全部调试 section。调试信息也可以与可执行文件分开存放。下面用同一个程序看不压缩、默认压缩，以及剥离全部调试 section 之后的文件大小。
+
+源文件如下，用 go1.24.13 在 linux/amd64 上构建。
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hello, dwarf")
+}
 ```
 
-那我们去掉DWARF数据看看能节省多少存储占用，使用objcopy去掉所有的DWARF debug sections，然后查看文件大小，32MB!!!
+```
+module shrinkdemo
 
-```bash
-root🦀 bin $ objcopy --strip-debug grpc_admin_svr grpc_admin_svr.stripped
-root🦀 bin $ ll -h
-total 262M
-drwxr-xr-x 2 root root 4.0K May 18 11:34 ./
-drwxr-xr-x 4 root root 4.0K Apr 28 16:05 ../
--rwxr-xr-x 1 root root 147M May 12 13:01 grpc_admin_svr
--rwxr-xr-x 1 root root 115M May 18 11:34 grpc_admin_svr.stripped
+go 1.24.0
 ```
 
-32MB还是有点大的，大多数编程语言是默认不生成调试信息的，Go语言是个例外。
+```bash
+$ GOAMD64=v1 go build -trimpath -buildvcs=false -ldflags=-compressdwarf=false -o hello.nocompress .
+$ GOAMD64=v1 go build -trimpath -buildvcs=false -o hello.default .
+$ objcopy --strip-debug hello.default hello.stripped
+```
 
-golang/go issues也有讨论是否应该默认关闭DWARF数据生成。至于Go新版本是否会默认关闭DWARF生成，很可能不会，因为这也会增加调试的成本，制品库、代码版本、调试符号信息一一对应的管理成本。在存储成本低廉的今天，默认关闭DWARF调试信息生成的策略，可能是一个按下葫芦起了瓢的做法，对实践并不见的特别有价值。
-
-当然如果你想显示关闭DWARF调试信息生成，可以通过 `go build -ldflags='-w'` 来关闭调试信息生成。
+不压缩时 `hello.nocompress` 约为 3.56MB，默认压缩后 `hello.default` 约为 2.11MB，大约少了 41%。去掉全部调试 section 后 `hello.stripped` 约为 1.47MB，比默认压缩再少约 30%。这个程序源代码很少，绝对大小只差一两兆，要看的是减少的百分比。源代码越多，剥离 DWARF 数据前文件可能达到几百兆，剥离后可能只有几十兆。
