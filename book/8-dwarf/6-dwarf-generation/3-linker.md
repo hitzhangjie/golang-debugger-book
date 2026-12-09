@@ -1,32 +1,40 @@
 ## go tool link: 调试信息生成
 
-### ld.Main()->dwarfGenerateDebugSyms()
+上一节结束时，编译器把编译单元信息、包级变量和常量、函数 DIE、行号表等内容编码成了 `SDWARF*` 类型的 `LSym`，符号之间用重定位相互引用，还没有最终地址。链接器要做的，是把所有目标文件里的这些符号收集起来，补上链接期才能确定的信息，合并成 `.debug_*` section，最后按需压缩。
 
-下面是链接器生成所有DWARF调试信息的路径，
+`ld.Main` 里与 DWARF 有关的处理分三步：`dwarfGenerateDebugInfo` 在符号名 mangle 之前生成内容，`dwarfGenerateDebugSyms` 在 text 地址分配之后生成布局，`dwarfcompress` 在最后压缩 section。
+
+### ld.Main()→DWARF 生成三步
 
 file: cmd/link/internal/ld/main.go
 
 ```go
-func Main() {
+func Main(arch *sys.Arch, theArch Arch) {
     ...
 
-    // entry1: generate dwarf data .debug_info for all types, variables, ...
+    bench.Start("dwarfGenerateDebugInfo")
     dwarfGenerateDebugInfo(ctxt)
     ...
 
-    // entry2: generate dwarf data for all other .debug_ sections
-    dwarfGenerateDebugSyms(ctxt)   
+    bench.Start("mangleTypeSym")
+    ctxt.mangleTypeSym()
     ...
 
-    // compress generated dwarf data
-    dwarfcompress(ctxt) 
+    bench.Start("textaddress")
+    ctxt.textaddress()
+    ...
+
+    bench.Start("dwarfGenerateDebugSyms")
+    dwarfGenerateDebugSyms(ctxt)
+    ...
+
+    bench.Start("dwarfcompress")
+    dwarfcompress(ctxt)
     ...
 }
 ```
 
-分析一下这两个函数的关系：
-
-1. 从代码注释中可以看到这两个函数是 DWARF 调试信息生成的两个主要入口点：
+两个入口的分工见源码注释：
 
 ```go
 // dwarfGenerateDebugInfo generated debug info entries for all types,
@@ -38,64 +46,31 @@ func Main() {
 // text symbols.
 ```
 
-2. 它们的主要区别在于执行时机和职责：
+`dwarfGenerateDebugInfo` 要在 `mangleTypeSym` 之前执行：在共享库、插件等构建中，后者会把过长的类型符号名（`type:...`）改写成哈希，而 DWARF 生成还要按原始类型名建立 DIE、写类型引用。`dwarfGenerateDebugSyms` 则要等 `textaddress` 给 text 符号分配地址之后，才能生成行号表、地址范围等依赖地址的内容。
 
-- `dwarfGenerateDebugInfo`:
+整个流程可以用一张表概括：
 
-  - 在符号名称被修改(mangled)之前执行（Go 符号是包名.名字，`main.Add` 的 DWARF 信息符号是 `go:info.main.Add`）
-  - 负责生成所有类型、变量和函数的调试信息条目
-  - 主要处理 DWARF 信息的内容生成
-- `dwarfGenerateDebugSyms`:
+| 阶段 | 执行时机 | 主要职责 |
+|---|---|---|
+| `dwarfGenerateDebugInfo` | 符号名被 mangle 之前 | 初始化 DWARF 上下文；生成类型 DIE；处理编译单元；收集变量和函数信息 |
+| `dwarfGenerateDebugSyms` | text 符号地址分配之后 | 生成 `.debug_abbrev`、`.debug_frame`、`.debug_loc`、`.debug_line`、`.debug_ranges`，并写出 `.debug_info` |
+| `dwarfcompress` | 所有 section 生成之后 | 按需压缩调试 section |
 
-  - 在文本符号(text symbols)的地址被分配之后执行
-  - 负责生成调试符号
-  - 主要处理 DWARF 信息的布局和最终输出
+### ld.Main()→dwarfGenerateDebugInfo()
 
-3. 从 `main.go` 中的调用顺序可以看出它们的执行顺序：
+第一步在 `mangleTypeSym` 之前完成，把 `type:` 类型描述和编译器留下的 `SDWARF*` 符号整理成完整的 DIE 树。主要工作：
 
-```go
-bench.Start("dwarfGenerateDebugInfo")
-dwarfGenerateDebugInfo(ctxt)
+- 先建好 DIE 树根和运行时必需的类型（`unsafe.Pointer`、`uintptr`、`internal/abi` 里的描述结构等）；
+- 把该包的常量符号（如果有）挂到第一个 CU 的 `unit.Consts`；
+- 为 CU 补 `DW_AT_language`、`DW_AT_comp_dir`、`DW_AT_producer`、`DW_AT_go_package_name`。producer 由链接器拼成 `Go cmd/compile <版本>`，编译参数部分来自 8.6.2 的 `producer.*` 符号；包名来自 `packagename.*` 符号，两者都是 `SDWARFCUINFO`；
+- 遍历 `unit.Textp`，调 `dwarfVisitFunction`，为函数引用到的类型建 DIE、登记抽象函数、收集地址范围符号；
+- 最后扫描所有可达数据符号，把编译器生成的全局变量 DIE（`GetVarDwarfAuxSym`）挂到所属 CU 的 `VarDIEs`，并为 map、slice、chan、string 等合成运行时需要的类型 DIE。
 
-// ... 中间有其他操作 ...
-
-bench.Start("dwarfGenerateDebugSyms")
-dwarfGenerateDebugSyms(ctxt)
-```
-
-4. 具体实现上：
-
-- `dwarfGenerateDebugInfo` 主要做：
-
-  - 初始化 DWARF 上下文
-  - 生成类型信息
-  - 处理编译单元
-  - 收集变量和函数信息
-- `dwarfGenerateDebugSyms` 主要做：
-
-  - 生成 .debug_line、.debug_frame 和 .debug_loc 等调试段
-  - 处理地址相关的信息
-  - 最终输出调试信息
-
-5. 它们共同完成 DWARF 调试信息的生成，但分成了两个阶段：
-   - 第一阶段(`dwarfGenerateDebugInfo`)专注于内容的生成
-   - 第二阶段(`dwarfGenerateDebugSyms`)专注于布局和输出
-
-这种分阶段的设计使得 DWARF 调试信息的生成更加清晰和可控，同时也符合链接器的工作流程 - 先确定内容，再确定布局和地址。
-
-### entry1: dwarfGenerateDebugInfo
+file: cmd/link/internal/ld/dwarf.go
 
 ```go
-// dwarfGenerateDebugInfo generated debug info entries for all types,
-// variables and functions in the program.
-// Along with dwarfGenerateDebugSyms they are the two main entry points into
-// dwarf generation: dwarfGenerateDebugInfo does all the work that should be
-// done before symbol names are mangled while dwarfGenerateDebugSyms does
-// all the work that can only be done after addresses have been assigned to
-// text symbols.
 func dwarfGenerateDebugInfo(ctxt *Link) {
     ...
-
     d := &dwctxt{
         linkctxt: ctxt,
         ldr:      ctxt.loader,
@@ -105,11 +80,8 @@ func dwarfGenerateDebugInfo(ctxt *Link) {
         rtmap:    make(map[loader.Sym]loader.Sym),
     }
     ...
-    // traverse the []*sym.Library
     for _, lib := range ctxt.Library {
-
         consts := d.ldr.Lookup(dwarf.ConstInfoPrefix+lib.Pkg, 0)
-        // traverse the []*sym.CompilationUnit
         for _, unit := range lib.Units {
             // We drop the constants into the first CU.
             if consts != 0 {
@@ -118,11 +90,11 @@ func dwarfGenerateDebugInfo(ctxt *Link) {
                 consts = 0
             }
             ctxt.compUnits = append(ctxt.compUnits, unit)
+
+            // 补 DW_AT_language、DW_AT_comp_dir、DW_AT_producer、
+            // DW_AT_go_package_name 等编译单元属性
             ...
-            newattr(unit.DWInfo, dwarf.DW_AT_comp_dir, dwarf.DW_CLS_STRING, int64(len(compDir)), compDir)
-            ...
-            newattr(unit.DWInfo, dwarf.DW_AT_go_package_name, dwarf.DW_CLS_STRING, int64(len(pkgname)), pkgname)
-            ...
+
             // Scan all functions in this compilation unit, create
             // DIEs for all referenced types, find all referenced
             // abstract functions, visit range symbols. Note that
@@ -138,45 +110,10 @@ func dwarfGenerateDebugInfo(ctxt *Link) {
     // global variables. For each global of this sort, locate
     // the corresponding compiler-generated DIE symbol and tack
     // it onto the list associated with the unit.
-    // Also looks for dictionary symbols and generates DIE symbols for each
-    // type they reference.
     for idx := loader.Sym(1); idx < loader.Sym(d.ldr.NDef()); idx++ {
-        if !d.ldr.AttrReachable(idx) ||
-            d.ldr.AttrNotInSymbolTable(idx) ||
-            d.ldr.SymVersion(idx) >= sym.SymVerStatic {
-            continue
-        }
-        t := d.ldr.SymType(idx)
-        switch t {
-        case sym.SRODATA, sym.SDATA, sym.SNOPTRDATA, sym.STYPE, sym.SBSS, sym.SNOPTRBSS, sym.STLSBSS:
-            // ok
-        default:
-            continue
-        }
-        // Skip things with no type, unless it's a dictionary
-        gt := d.ldr.SymGoType(idx)
-        if gt == 0 {
-            if t == sym.SRODATA {
-                if d.ldr.IsDict(idx) {
-                    // This is a dictionary, make sure that all types referenced by this dictionary are reachable
-                    relocs := d.ldr.Relocs(idx)
-                    for i := 0; i < relocs.Count(); i++ {
-                        reloc := relocs.At(i)
-                        if reloc.Type() == objabi.R_USEIFACE {
-                            d.defgotype(reloc.Sym())
-                        }
-                    }
-                }
-            }
-            continue
-        }
         ...
-
-        // Find compiler-generated DWARF info sym for global in question,
-        // and tack it onto the appropriate unit.  Note that there are
-        // circumstances under which we can't find the compiler-generated
-        // symbol-- this typically happens as a result of compiler options
-        // (e.g. compile package X with "-dwarf=0").
+        gt := d.ldr.SymGoType(idx)
+        ...
         varDIE := d.ldr.GetVarDwarfAuxSym(idx)
         if varDIE != 0 {
             unit := d.ldr.SymUnit(idx)
@@ -192,7 +129,18 @@ func dwarfGenerateDebugInfo(ctxt *Link) {
 }
 ```
 
-### entry2: dwarfGenerateDebugSyms
+### ld.Main()→dwarfGenerateDebugSyms()
+
+第二步在 text 地址分配之后执行。`dwarfGenerateDebugSyms` 只是一个包装，真正的工作在 `(*dwctxt).dwarfGenerateDebugSyms()` 里：
+
+1. 写 `.debug_abbrev` 缩写表，计算并按起始地址排序所有编译单元；
+2. 为 `.debug_frame`、`.debug_loc`、`.debug_line`、`.debug_ranges`、`.debug_info` 创建 section 符号；
+3. 并行生成 `.debug_frame`，并按 CU 并行执行 `dwUnitPortion`；后者调用 `writelines`、`writepcranges`、`collectUnitLocs`、`writeUnitInfo`，把行号表、地址范围、位置列表和 DIE 写成符号；
+4. 把各 CU 的符号拼接成输出文件中的 section。
+
+行号表、地址范围这些依赖 text 地址的内容，到这一步才能生成。
+
+file: cmd/link/internal/ld/dwarf.go
 
 ```go
 // dwarfGenerateDebugSyms constructs debug_line, debug_frame, and
@@ -214,7 +162,11 @@ func dwarfGenerateDebugSyms(ctxt *Link) {
 
 ### ld.Main()→dwarfcompress(*Link)
 
-**linker对dwarf调试信息进行必要的压缩**
+**section 生成完后，链接器按需压缩调试数据**
+
+`dwarfcompress` 在所有 `.debug_*` section 都生成之后执行。ELF 上它默认用 zlib 压缩，并把 section 标记为 `SHF_COMPRESSED`；通过 `-ldflags=-compressdwarf=false` 可以关闭。压缩后 section 名仍是 `.debug_*`，调试器需要识别 `SHF_COMPRESSED` 并解压，Go 的 `debug/elf` 已经处理了这一层。具体选项、压缩效果和验证方法见 8.5.6。
+
+file: cmd/link/internal/ld/dwarf.go
 
 ```go
 // dwarfcompress compresses the DWARF sections. Relocations are applied
@@ -224,3 +176,7 @@ func dwarfcompress(ctxt *Link) {
     ...
 }
 ```
+
+### 本节小结
+
+本节把链接器的 DWARF 处理分成三步：`dwarfGenerateDebugInfo` 在符号名 mangle 前生成类型 DIE、收集各编译单元的变量和函数 DIE；`dwarfGenerateDebugSyms` 在 text 地址分配后生成 `.debug_abbrev`、`.debug_line`、`.debug_frame`、`.debug_loc`、`.debug_ranges`，并把 `.debug_info` 写出；`dwarfcompress` 最后按需压缩 section。到这里，编译器产出 `SDWARF*` 符号、链接器消费并布局的流水线闭合，可执行文件里就有了调试器可以读取的 `.debug_*` section。8.7 会看如何用 Go 标准库把这些数据读出来，第 9 章再基于它们实现自己的符号级调试器。
