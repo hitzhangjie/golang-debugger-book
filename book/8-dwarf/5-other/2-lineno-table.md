@@ -195,8 +195,6 @@ Figure 60中给出了简单的源文件和Intel 8086处理器的最终机器代�
 
 例如, `2: main()` and `4: printf`, 这两条语句各自第一条指令的地址的增量为 `0x23c-0x239=3`, 两条源语句的行号增量为 `4-2=2`. 然后我们可以通过函数 `Special(lineIncr,operationAdvance)` 来计算对应的特殊操作码，即 `Special(2, 3)`。
 
-<img alt="generate_line_num_table2" src="assets/generate_line_num_table2.png" width="480px" />
-
 回想一下上面提及的特殊操作码的计算公式：
 
 ```
@@ -222,6 +220,18 @@ opcode = (2 - 1) + (15 * 3) + 10 = 56 = 0x38
 5. 源码第5行~第6行，源码增加1行，PC增加0x24b-0x244=7，使用 `SPECIAL(1,7) = (1-1) + (15*7) + 10 = 0x73`，对应bytes为0x73;
 6. 已经没有源码行了，最后结束指令地址是0x24d，比之前源码第6行处指令地址0x24b多了2，使用 `DW_LNS_advance_pc 0x2`，对应bytes为0x2,0x2；
 7. 此时已经到了指令的结束，使用 `DW_LNE_end_sequence` 结束，对应bytes为0x0,0x1,0x1；
+
+下表按 Figure 60 的全部源码行与结束标记，汇总各行对应的汇编指令、行号增量、地址增量，以及生成的行号程序指令和编码字节。演算使用的程序头参数为 `opcode_base=10`、`line_base=1`、`line_range=15`、`minimum_instruction_length=1`。
+
+| 源码行 | 对应汇编指令 | 行号增量 | 地址增量 | 行号程序运算 | 编码字节 |
+| --- | --- | --- | --- | --- | --- |
+| `1: int` | 无机器指令 | — | — | 跳过，不生成行号程序指令 | — |
+| `2: main()` | `0x239: push pb`<br>`0x23a: mov bp,sp` | 2（按附录 D.5 示例约定） | PC 从 `0` 推进到 `0x239` | ① `DW_LNS_advance_pc 0x239`，PC 从 `0` 推进到 `0x239`<br>② `SPECIAL(2, 0) = (2-1) + 15*0 + 10 = 11 = 0xb`，录入第 2 行记录 | `0x2, 0xb9, 0x04`<br>`0xb` |
+| `3: {` | 无机器指令 | — | — | 跳过，不生成行号程序指令 | — |
+| `4: printf("Omit needless words\n");` | `0x23c: mov ax,0xaa`<br>`0x23f: push ax`<br>`0x240: call _printf`<br>`0x243: pop cx` | `4 - 2 = 2` | `0x23c - 0x239 = 3` | `SPECIAL(2, 3) = (2-1) + 15*3 + 10 = 56 = 0x38` | `0x38` |
+| `5: exit(0);` | `0x244: xor ax,ax`<br>`0x246: push ax`<br>`0x247: call _exit`<br>`0x24a: pop cx` | `5 - 4 = 1` | `0x244 - 0x23c = 8` | `SPECIAL(1, 8) = (1-1) + 15*8 + 10 = 130 = 0x82` | `0x82` |
+| `6: }` | `0x24b: pop bp`<br>`0x24c: ret` | `6 - 5 = 1` | `0x24b - 0x244 = 7` | `SPECIAL(1, 7) = (1-1) + 15*7 + 10 = 115 = 0x73` | `0x73` |
+| `7: 0x24d:` | 无对应源码语句，表示指令序列结束后的第一个字节 `0x24d` | — | `0x24d - 0x24b = 2` | ① `DW_LNS_advance_pc 2`<br>② `DW_LNE_end_sequence`，结束当前序列并录入结束行 | `0x2, 0x2`<br>`0x0, 0x1, 0x1` |
 
 最终，我们就得到了如下行号表程序，最终这个ByteStream，会被写入.debug_line section:
 
