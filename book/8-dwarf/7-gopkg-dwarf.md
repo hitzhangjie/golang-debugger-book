@@ -4,7 +4,7 @@
 
 ### DWARF数据存储
 
-Go 工具链默认会压缩 DWARF 节：早期版本使用 `.zdebug_*` 节名，较新版本统一使用 `.debug_*` 节名，并在 ELF 节头中设置 `SHF_COMPRESSED` 标志。`debug/elf` 与 `debug/dwarf` 已经透明兼容这两种格式的解压缩，调用方无需关心底层细节。`debug/dwarf` 不支持读取 `.debug_frame` 中的调用帧信息，这部分需要自行实现。
+Go 工具链默认会压缩 DWARF 节：早期版本使用 `.zdebug_*` 节名，较新版本统一使用 `.debug_*` 节名，并在 ELF 节头中设置 `SHF_COMPRESSED` 标志。`debug/elf` 与 `debug/dwarf` 已经透明兼容这两种格式的解压缩，调用方无需关心底层细节。`debug/dwarf` 不支持读取 `.debug_frame` 中的调用帧信息（CFI），这部分需要自行实现。
 
 ### 数据类型及关系
 
@@ -423,11 +423,11 @@ found pc: 0x4b85af
 
 程序正确找到了上述源文件位置对应的虚拟内存地址。
 
-读者可能会问，为什么示例只给出了源文件位置对应的虚拟地址，没有同时给出该地址所属的函数。根据 PC 查找函数名，应结合 `.debug_info` 中 `DW_TAG_subprogram` 的地址范围（`DW_AT_low_pc`、`DW_AT_high_pc`），或 Go 的 `.gopclntab`；本示例没有展开这一步。`.debug_frame` 记录的是调用帧信息，其中 FDE 只描述 PC 范围与栈展开规则，并不保存函数名。
+读者可能会问，为什么示例只给出了源文件位置对应的虚拟地址，没有同时给出该地址所属的函数。根据 PC 查找函数名，应结合 `.debug_info` 中 `DW_TAG_subprogram` 的地址范围（`DW_AT_low_pc`、`DW_AT_high_pc`），或 Go 的 `.gopclntab`；本示例没有展开这一步。`.debug_frame` 记录的是调用帧信息（CFI），其中 FDE 只描述 PC 范围与栈展开规则，并不保存函数名。
 
 #### 读取调用栈信息
 
-调用栈展开依赖 `.debug_frame` 中的调用帧信息。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。
+调用栈展开依赖 `.debug_frame` 中的调用帧信息（CFI）。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。
 
 ### 本节小结
 
