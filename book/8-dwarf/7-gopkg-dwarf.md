@@ -346,7 +346,7 @@ attr: Location [145 160 127] ClassExprLoc
 
 每个编译单元CompileUnit都有自己的行号表信息，当我们从DWARF数据中读取出一个tag类型为DW_TAG_compile_unit的DIE时，就可以尝试去行表.[z]debug_line中读取行号表信息了。这里debug/dwarf也提供了对应的实现，dwarf.LineReader每次从指定编译单元中读取一行行表信息dwarf.LineEntry。
 
-行号表建立的是源文件位置与虚拟地址之间的双向映射。调试器既要根据 `file:line` 找到可以下断点的 PC，也要在程序停住时根据当前 PC 反查出所属函数以及源文件行号。配套示例 `04-line-table` 同时演示这两个方向，完整代码见 [godwarf_test](https://github.com/hitzhangjie/godwarf_test)。
+行号表建立的是源文件位置与虚拟地址之间的双向映射。调试器既要根据 `file:line` 找到对应的 PC，也要根据当前 PC 反查出所属函数以及源文件行号。配套示例 `04-line-table` 同时演示这两个方向，完整代码见 [godwarf_test](https://github.com/hitzhangjie/godwarf_test)。
 
 配套示例当前使用的测试程序如下。第 10 行是 `pid := os.Getpid()`，第 13 行是 `time.Sleep(time.Second * 3)`：
 
@@ -370,14 +370,14 @@ attr: Location [145 160 127] ClassExprLoc
 15  }
 ```
 
-示例通过命令行参数指定目标 ELF，以及要查找的源文件名后缀和行号；也可以直接给出一个 PC 做反向查找：
+示例通过命令行参数指定目标 ELF，以及一个位置参数。位置参数必须给出，没有默认值。如果参数是 `0x` 开头的地址，就按 PC 做反向查找；如果是 `file:lineno`，就按源文件位置做正向查找：
 
 ```bash
-go run main.go <elf-prog> [file-suffix] [line]
-go run main.go <elf-prog> --pc <hex-pc>
+go run main.go <elf-prog> <file:lineno>
+go run main.go <elf-prog> <0xPC>
 ```
 
-未指定文件和行号时，默认查找 `testdata/demo.go:10`。文件名按后缀匹配，因此不必写编译时记录在 DWARF 里的绝对路径。
+这里的 `file` 按后缀匹配。行号表里保存的是编译时的绝对路径，调用方只需传入 `testdata/demo.go` 这样的相对路径，不必把完整路径写出来。
 
 我们先把各编译单元的行号表读出来，再按源文件名后缀和行号做正向查找：
 
@@ -459,12 +459,17 @@ func findPC(fileSuffix string, lineno int) (uint64, error) {
 
 ```go
 func main() {
+    if len(os.Args) != 3 {
+        fmt.Fprintln(os.Stderr, "usage: go run main.go <elf-prog> <file:lineno|0xPC>")
+        os.Exit(1)
+    }
+    loc := os.Args[2]
+
     // ... 打开 ELF、读取 DWARF、parseLineTables ...
 
-    // 方式一：直接给出一个 PC，做反向查找 pc -> 函数名 + 源文件:行号
-    //   go run main.go <elf-prog> --pc <pc>
-    if len(os.Args) >= 3 && os.Args[2] == "--pc" {
-        pc, err := strconv.ParseUint(strings.TrimPrefix(os.Args[3], "0x"), 16, 64)
+    // 地址格式 0x...：反向查找 pc -> 函数名 + 源文件:行号
+    if strings.HasPrefix(loc, "0x") || strings.HasPrefix(loc, "0X") {
+        pc, err := strconv.ParseUint(loc[2:], 16, 64)
         if err != nil {
             panic(err)
         }
@@ -474,34 +479,36 @@ func main() {
         return
     }
 
-    // 方式二：给出源文件名后缀和行号，做正向查找 file:line -> pc，
+    // file:lineno：正向查找 file:line -> pc，
     // 再拿查到的 pc 以及函数体内部的 pc+1 做反向查找
-    //   go run main.go <elf-prog> [file-suffix] [line]
-    targetFile := "testdata/demo.go"
-    targetLine := 10
-    if len(os.Args) >= 3 {
-        targetFile = os.Args[2]
-    }
-    if len(os.Args) >= 4 {
-        n, err := strconv.Atoi(os.Args[3])
-        if err != nil {
-            panic(err)
-        }
-        targetLine = n
-    }
-
-    pc, err := findPC(targetFile, targetLine)
+    file, lineno, err := parseFileLine(loc)
     if err != nil {
         panic(err)
     }
-    fmt.Printf("[file:line -> pc] %s:%d -> %#x\n\n", targetFile, targetLine, pc)
+    pc, err := findPC(file, lineno)
+    if err != nil {
+        panic(err)
+    }
+    fmt.Printf("[file:line -> pc] %s:%d -> %#x\n\n", file, lineno, pc)
 
-    if err := printLocationByPC(dw, pc, "断点位置"); err != nil {
+    if err := printLocationByPC(dw, pc, ""); err != nil {
         panic(err)
     }
     if err := printLocationByPC(dw, pc+1, "pc+1，位于函数体内部"); err != nil {
         panic(err)
     }
+}
+
+func parseFileLine(loc string) (string, int, error) {
+    i := strings.LastIndex(loc, ":")
+    if i <= 0 || i == len(loc)-1 {
+        return "", 0, fmt.Errorf("want file:lineno or 0xPC, got %q", loc)
+    }
+    lineno, err := strconv.Atoi(loc[i+1:])
+    if err != nil {
+        return "", 0, err
+    }
+    return loc[:i], lineno, nil
 }
 ```
 
@@ -621,9 +628,6 @@ func findLineByPC(pc uint64) (file string, line int, start uint64, err error) {
 
 // printLocationByPC 反向查找：根据 PC 查找所属函数以及源文件:行号。
 // 函数名从 .debug_info 的 DW_TAG_subprogram 读取，行号从 .debug_line 读取。
-// .gopclntab 是 Go runtime 的私有格式，调试器不走这条路。
-// .debug_frame 的 FDE 虽有 [initial_location, initial_location+address_range)，
-// 但不保存函数名，也不指向 .debug_info 中的 DIE；FDE 只用于栈展开。
 func printLocationByPC(dw *dwarf.Data, pc uint64, note string) error {
     if note != "" {
         note = "（" + note + "）"
@@ -649,14 +653,14 @@ func printLocationByPC(dw *dwarf.Data, pc uint64, note string) error {
 }
 ```
 
-执行默认的正向查找，再对查到的 PC 以及 `pc+1` 做反向查找：
+执行正向查找，再对查到的 PC 以及 `pc+1` 做反向查找：
 
 ```bash
-$ go run main.go ../testdata/demo
+$ go run main.go ../testdata/demo testdata/demo.go:10
 
 [file:line -> pc] testdata/demo.go:10 -> 0x4bce32
 
-[pc -> func + file:line] pc=0x4bce32（断点位置）
+[pc -> func + file:line] pc=0x4bce32
   func: main.main [0x4bce20, 0x4bcf05)
   line: /Users/zhangjie/hitzhangjie/godwarf_test/testdata/demo.go:10 (行号表记录起始地址 0x4bce32)
 
@@ -670,24 +674,28 @@ $ go run main.go ../testdata/demo
 也可以直接给出一个位于函数体内部的 PC。例如下面这个地址落在第 13 行对应语句的指令区间内部，行号表记录的起始地址是 `0x4bcee6`：
 
 ```bash
-$ go run main.go ../testdata/demo --pc 0x4bcee8
+$ go run main.go ../testdata/demo 0x4bcee8
 
 [pc -> func + file:line] pc=0x4bcee8
   func: main.main [0x4bce20, 0x4bcf05)
   line: /Users/zhangjie/hitzhangjie/godwarf_test/testdata/demo.go:13 (行号表记录起始地址 0x4bcee6)
 ```
 
-到这里，源文件位置和虚拟地址之间的双向转换就都能做了。接下来需要把两件容易混淆的事情说清楚：为什么不用 `.gopclntab` 查函数名，以及 `.debug_frame` 里的 FDE 和 `.debug_info` 各自负责什么。
-
-Go 程序里其实还有一份 `.gopclntab`，Go runtime 用它打印 panic 调用栈、配合 GC 等内部工作。它是 Go 特有的私有格式，会随 Go 版本变化，并且只适用于 Go 程序。我们的调试器明确不走 `.gopclntab` 这条路，统一使用标准 DWARF（`.debug_info` + `.debug_line`）完成符号化。
-
-读者也可能会问：`.debug_frame` 里的 FDE 同样带有地址范围 `[initial_location, initial_location + address_range)`，这个范围确实能覆盖函数体内部的 PC，因此根据 PC 可以找到对应的 FDE，并拿到函数入口地址 `initial_location`。不过，FDE 本身既不保存函数名，也不保存指向 `.debug_info` 中对应 DIE 的偏移。找到 FDE 之后，手里仍然只是一个地址；要得到函数名，最终还是得拿这个地址去查 `.debug_info` 中的 `DW_TAG_subprogram`。另外，内联函数（`DW_TAG_inlined_subroutine`）与外层函数共用同一个 FDE，只看 FDE 只能看到外层函数，看不到被内联进去的函数。
-
-因此二者分工明确：`.debug_frame`（FDE）只负责展开调用栈，按当前 PC 找到对应的 FDE，计算出 CFA，并恢复每一层栈帧的返回 PC，逐层向上回溯；拿到每一层的 PC 之后，再统一交给 `.debug_info` + `.debug_line`，把 PC 翻译成函数名 + 源文件:行号。符号化这件事，由 `.debug_info` 和 `.debug_line` 完成。
+到这里，源文件位置和虚拟地址之间的双向转换就都能做了。
 
 #### 读取调用栈信息
 
-调用栈展开依赖 `.debug_frame` 中的调用帧信息（CFI）。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。如前所述，FDE 解决的是“如何从当前 PC 展开到上一层栈帧”；每一层 PC 对应哪一个函数、哪一行源码，仍然要回到 `.debug_info` 和 `.debug_line` 去查。
+调用栈展开依赖 `.debug_frame` 中的调用帧信息（CFI）。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。
+
+#### 示例答疑
+
+前面的行号表示例已经能把 PC 翻译成函数名和源文件行号。读者接下来通常会问两件事：为什么不用 `.gopclntab` 查函数名，以及 `.debug_frame` 里的 FDE 能不能直接给出当前函数。
+
+Go 程序里还有一份 `.gopclntab`，Go runtime 用它打印 panic 调用栈、配合 GC 等内部工作。它是 Go 特有的私有格式，会随 Go 版本变化，并且只适用于 Go 程序。我们的调试器不走 `.gopclntab` 这条路，统一使用标准 DWARF（`.debug_info` + `.debug_line`）完成符号化。
+
+`.debug_frame` 里的 FDE 带有地址范围 `[initial_location, initial_location + address_range)`，这个范围能覆盖函数体内部的 PC，因此根据 PC 可以找到对应的 FDE，并拿到函数入口地址 `initial_location`。不过，FDE 里面并不包含指向 DIE 的描述信息，既不保存函数名，也不保存指向 `.debug_info` 中对应 DIE 的偏移。找到 FDE 之后，拿不到当前 FDE 对应的函数信息；手里仍然只是一个地址，要得到函数名，最终还是得拿这个地址去查 `.debug_info` 中的 `DW_TAG_subprogram`。另外，内联函数（`DW_TAG_inlined_subroutine`）与外层函数共用同一个 FDE，只看 FDE 只能看到外层函数，看不到被内联进去的函数。
+
+因此二者分工明确：`.debug_frame`（FDE）只负责展开调用栈，按当前 PC 找到对应的 FDE，计算出 CFA，并恢复每一层栈帧的返回 PC，逐层向上回溯；拿到每一层的 PC 之后，再统一交给 `.debug_info` + `.debug_line`，把 PC 翻译成函数名 + 源文件:行号。符号化这件事，由 `.debug_info` 和 `.debug_line` 完成。
 
 ### 本节小结
 
