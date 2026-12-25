@@ -4,7 +4,7 @@
 
 ### 为什么要探讨这个问题
 
-Go编译工具链在进行编译链接时会生成DWARF调试信息，有哪些Go库可以实现对这些数据的读取呢？读取的话，针对类型、变量、常量、函数（包括参数列表、返回值）等，有没有参考手册可以得知具体应该如何读取呢（不同语言不同程序构造的DWARF数据也不同）？现在2025年了，有没有这方面更友好的开源库、参考手册、文档呢？
+Go编译工具链在进行编译链接时会生成DWARF调试信息，有哪些Go库可以实现对这些数据的读取呢？读取的话，针对类型、变量、常量、函数（包括参数列表、返回值）等，有没有参考手册可以得知具体应该如何读取呢（不同语言不同程序构造的DWARF数据也不同）？现在，有没有这方面更友好的开源库、参考手册、文档呢？
 
 我因为详细钻研过DWARF规范，所以我能非常自然理解DWARF数据生成、解析这其中的工作量有多大，我们有些读者可能会想难道和读写一个ELF文件的工作量有啥巨大的差距不成？是的，有非常大的差距，完全没法类比。大家看下delve调试器中pkg/dwarf下的代码量，就知道为什么我们要探讨Go DWARF Support这个问题了。
 
@@ -26,11 +26,11 @@ SUM:                            34            920            573           6413
 
 专注于调试领域的开发者，应该说非常小众，而Go目前仍然是一个比较年轻的语言，So：
 
-- Go团队不太可能在标准库里维护一个受众不多但是又“大而全”的DWARF实现上，非常耗费精力。
+- Go团队不太可能在标准库里维护一个受众不多但是又“大而全”的DWARF实现，这非常耗费精力。
 - Go编译工具链专注于生成DWARF调试信息，这部分信息是相对比较全面的，该生成的都生成了，缺点是文档比较少。
 - debug/dwarf是专注于DWARF数据读取，但是也不是Go编译工具链生成的信息都支持读取，比如.debug_frame它就不支持读取。
 
-也是因此，Go非官方调试器 [go-delve/delve](https://github.com/go-delve/delve) 内部才自己实现了这部分DWARF的生成、解析逻辑，它还自己实现了生成逻辑，一方面与Go编译工具链团队生成的DWARf数据做对比，一方面对Go编译工具链生成DWARF数据描述不够充分的时候，也方便从调试器开发者视角去反馈下此处应该如何生成更好，这样就形成了和Go核心团队的协作、共建。
+也是因此，Go非官方调试器 [go-delve/delve](https://github.com/go-delve/delve) 内部才自己实现了这部分DWARF的生成、解析逻辑，一方面与Go编译工具链团队生成的DWARF数据做对比，一方面对Go编译工具链生成DWARF数据描述不够充分的时候，也方便从调试器开发者视角去反馈下此处应该如何生成更好，这样就形成了和Go核心团队的协作、共建。
 
 > ps: 有个小哥学习调试器开发时，开发了个demo [ggg](https://github.com/ConradIrwin/ggg) ，当时也定制化了debug/dwarf，详见：[ConradIrwin/go-dwarf](https://github.com/ConradIrwin/go-dwarf)。这里只是举个定制化 `debug/dwarf`的例子，不代表这个库可用，而且最后更新已经是11年前的事情了。即使要用，也应该优先考虑 `go-delve/delve` 中的实现部分。
 
@@ -38,16 +38,16 @@ SUM:                            34            920            573           6413
 
 前面小节我们介绍了go标准库 `debug/dwarf`，它提供了对DWARF调试信息的解析，作为官方实现它提供了底层的API，允许你遍历和检查DWARF数据结构。
 
-相对来说，官方库是最基础和可靠的选择。如果需要进行更高级的分析或集成，可能需要基于官方库进行二次开发，在此基础上增加更多的特性、提供更高级的抽象等。我们分析了为什么当前 `debug/dwarf` 不太可能是达到“完美”程度的原因，也列举了 `go-delve/delve` 和 `ggg` 的例子。
+相对来说，官方库是最基础和可靠的选择。如果需要进行更高级的分析或集成，可能需要基于官方库进行二次开发，在此基础上增加更多的特性、提供更高级的抽象等。我们分析了为什么当前 `debug/dwarf` 不太可能做到“完美”的原因，也列举了 `go-delve/delve` 和 `ggg` 的例子。
 
-OK，那我们看下 `debug/dwarf` 的支持程度和局限性，`debug/dwarf`，以go1.24为例：
+OK，那我们看下 `debug/dwarf` 的支持程度和局限性，以go1.24为例：
 
 - 支持读取 .debug_ .zdebug_ sections；
 - 如果调试信息开了zlib或者zstd压缩，支持自动解压缩 `debug/elf.(*Section).Data()`；
-- 有些调试信息需要考虑进行重定位操作，支持按需重定位操作 `debug/elf.(*File).applyRelocations(a, b)`；
+- 读取可重定位目标文件时，`debug/elf.(*File).DWARF` 会在内部调用未导出的 `applyRelocations` 按需重定位；`ET_EXEC` 不再重定位；
 - DWARFv4多个.debug_types，dwarf.Data里面对其section名进行额外的编号，方便定位问题；
-- 所有.debug_ .zdebug_ sections，dwarf.Data里面统一转换为.debug_ sections；
-- 所有的DWARF sections都会被正常读取！
+- 被保留下来的 .debug_ / .zdebug_ sections，dwarf.Data里面统一转换为.debug_ sections；
+- .debug_* / .zdebug_* 都会被遍历并解压，但 dwarf.Data 只保留其中一部分（abbrev、info、str、line、ranges、.debug_types 及 DWARF v5 的 addr、line_str、str_offsets、rnglists），.debug_frame、.debug_loc 等会被忽略。
 
 file: src/debug/elf/file.go（go1.24，`(*File).DWARF`）
 
@@ -110,12 +110,12 @@ func (f *File) DWARF() (*dwarf.Data, error) {
 }
 ```
 
-`debug/dwarf` 确实有读取所有的DWARF数据，但是这不够！读取、解析并提供了合适的API后，对我们才真正的有用。调试器要实现常规的调试能力，需要：
+`debug/dwarf` 会遍历这些 section，但只保留上面列出的那些。这还不够！读取、解析并提供了合适的API后，对我们才真正的有用。调试器要实现常规的调试能力，需要：
 
 - 支持类型、变量、常量的查看或者修改，需要读取解析.debug_info中的DIEs -- debug/dwarf支持
 - 需要能实现指令地址与源代码位置之间的转换，需要读取解析.debug_line中的行号表 -- debug/dwarf支持
-- 实现调用栈的回溯，需要知道pcsp的关系，需要读取解析.debug_frame中的调用栈信息表 -- debug/dwarf不支持!!!
-  >ps: go runtime是利用了.gopclntab并结合tls.g信息生成调用栈。
+- 实现调用栈回溯，需要读取解析 `.debug_frame` 中的调用帧信息（CFI） -- debug/dwarf不支持!!!
+  >ps: go runtime是利用了.gopclntab并结合tls.g信息生成调用栈。这是 runtime 自己的做法，调试器展开调用栈仍用 `.debug_frame`。
 - 其他的sections也没有提供对应的API来操作。
 
 总的来说，就是 debug/dwarf 完成了DWARF数据的读取、解压缩、重定位，但是并没有提供全面完整的API覆盖，我们想读取不同类型的DWARF信息时就比较棘手。这也意味着，要实现调试器里面需要的各种DWARF数据的查询操作，我们要自己实现。
@@ -127,18 +127,18 @@ func (f *File) DWARF() (*dwarf.Data, error) {
 - `go tool compile` ，会记录一系列的 link.LSym (link.LSym.Type=SDWARFXXX，link.LSym.P=DWARF编码数据）；
 - `go tool link`，会整合、转换、加工输入目标文件中编译器记录的上述信息，最终输出调试信息到.debug_ sections；
 
-接下来两个小节，我们会详细介绍编译器、链接器的上述工作过程，对我们后续开发、测试自己的调试器还是很有价值的。
+编译器、链接器的上述工作过程已在 8.6.2、8.6.3 介绍过。
 
 现在，我们先看下cmd/internal/dwarf这个package支持哪些功能：
 
-- dwarf_defs.go，定义了DWARF中的一些常量，DW_TAG类型、DW_CLS类型、DW_AT属性类型、DW_FORM编码形式、DW_OP操作指令、DW_ATE属性编码类型、DW_ACCESS访问修饰、DW_VIS可见性修饰、DW_VIRTUALITY虚函数修饰、DW_LANG语言类型（go是22）、DW_INL内联类型、DW_ORD按行（列）主序、DW_LNS行号表操作指令、DW_MACINFO宏定义操作、DW_CFA调用栈信息表操作，等等；
+- dwarf_defs.go，定义了DWARF中的一些常量，DW_TAG类型、DW_CLS类型、DW_AT属性类型、DW_FORM编码形式、DW_OP操作指令、DW_ATE属性编码类型、DW_ACCESS访问修饰、DW_VIS可见性修饰、DW_VIRTUALITY虚函数修饰、DW_LANG语言类型（go是22）、DW_INL内联类型、DW_ORD按行（列）主序、DW_LNS行号表操作指令、DW_MACINFO宏定义操作、DW_CFA 调用帧指令，等等；
 
   这些定义在 `go-delve/delve`中被归类到了不同的package中，这样更清晰一点。
 - dwarf.go，定义了一些生成、编码DWARF调试信息的公共代码，DWARF调试信息的生成是由编译器和链接器完成的，dwarf.go中定义了一些生成DWARF调试信息的导出函数，编译器、链接器中均有使用这部分函数。
 
 > ps: dwarf.go对我们帮助很大，非常具有参考价值，因为各种程序构造的DWARF表示，有不少是在这个文件中实现的。阅读这个源文件，能够帮助我们了解描述不同的程序构造使用的DIE TAG、Attr等DWARF描述元素，这样我们自己实现调试器时，需要从中提取必要信息时就知道如何精准的反向操作。
 
-这部分代码主要是给Go编译工具链使用的，设计实现和编译工具链的其他部分紧密结合，很难拿出来复用。这个包的组织也是放在internal目录下，不像 `debug/dwarf` 是暴漏给普通Go开发者用的。即便觉得这部分代码非常有用，也要copy、paste后再做大量改动。`go-delve/delve` 中copy、paste了这部分代码用于生成DWARF数据进行比对、测试，但除了调试器本身这个项目，可能很难找到其他项目会这么干了。如果我们真想复用这部分代码可以服用 `go-delve/delve` 里的实现。
+这部分代码主要是给Go编译工具链使用的，设计实现和编译工具链的其他部分紧密结合，很难拿出来复用。这个包的组织也是放在internal目录下，不像 `debug/dwarf` 是暴露给普通Go开发者用的。即便觉得这部分代码非常有用，也要copy、paste后再做大量改动。`go-delve/delve` 中copy、paste了这部分代码用于生成DWARF数据进行比对、测试，但除了调试器本身这个项目，可能很难找到其他项目会这么干了。如果我们真想复用这部分代码可以复用 `go-delve/delve` 里的实现。
 
 ### 实现3：go-delve/delve/pkg/dwarf
 
@@ -177,7 +177,7 @@ func (f *File) DWARF() (*dwarf.Data, error) {
 
         Fixes #356 and #293
    ```
-3. 后面 `debug/dwarf`修复了之前存在的问题，delve又从 `x/debug/dwarf`替换回了 `debug/dwarf`。
+3. 后面 delve 把类型解析和 Go 特有的类型层次从 `x/debug/dwarf` 拆到自己的 `pkg/dwarf/godwarf`，其余部分换回标准库 `debug/dwarf`。
 
    ```bash
    commit 1e3ff49610690e9890a669c95d903184baae1f4f
@@ -222,12 +222,12 @@ func (f *File) DWARF() (*dwarf.Data, error) {
 
 go-delve/delve里面dwarf操作相关的部分主要是在package `pkg/dwarf`中，简单罗列下主要实现了什么。
 
-- pkg/dwarf/util: 该package下有些代码是从go标准库里面copy过来修改的，比如 `pkg/dwarf/util/buf.go`大部分是标准库代码，只做了一点微调，增加了几个工具函数来读取变长编码的数值、读取字符串和编译单元开头的DWARF信息。
+- pkg/dwarf/util: 该package下有些代码是从go标准库里面copy过来修改的，比如 `pkg/dwarf/util/buf.go`大部分是标准库代码，只做了一点微调。它提供了一些DWARF数据解析需要用到的buffer实现，以及读取LEB128编解码、读取变长编码的数值、读取字符串表中字符串（以null结尾）和编译单元开头的DWARF信息等工具函数。
 
 - pkg/dwarf/dwarfbuilder: 该package提供了一些工具类、工具函数来快速对DWARF信息进行编码，比如向.debug_info中增加编译单元、增加函数、增加变量、增加类型。还有就是往.debug_loc中增加LocEntry信息。
   go-delve/delve为什么要提供这样的package实现呢？我认为一方面go标准库没有提供这方面信息（工具链cmd/internal/dwarf虽有，前面讲了未纳入标准库、且难copy&paste后复用），对如何使用DWARF调试信息来完善地描述go程序构造等也没有那么高投入，go-delve/delve这里应该也是做了一部分这方面的探索，然后和go开发团队来协作共建的方式。所以这里维护这部分DWARF数据生成逻辑也就理解了。
 
-- pkg/dwarf/frame: 这个package下提供了对.debug_frame、.zdebug_frame的解析，每个编译单元都有自己的.debug_frame，最后链接器将其合并成一个。对每个编译单元cu来说，都是先编码对应的CIE信息，然后再跟着编译单元cu中包含的FDE信息。然后再是下一个编译单元的CIE、FDEs……如此反复。对这部分信息，可以使用一个状态机来解析。
+- pkg/dwarf/frame: 这个package下提供了对.debug_frame、.zdebug_frame的解析。.debug_frame 由 CIE 和 FDE 组成，一个 CIE 可以被多个 FDE 共享。Go 链接器生成的 .debug_frame 是先写一个 CIE，再依次写入各函数的 FDE。对这部分信息，可以使用一个状态机来解析。
 
 - pkg/dwarf/line: 这个package下提供了对.debug_line的解析，之所以自己实现，不用go标准库中的debug/gosym，前面已经提过很多次了，标准库实现只支持纯go代码，cgo代码不支持，缺失了这部分行表数据。之所以也不用标准库debug/dwarf，我认为也是delve的一种实现策略，相对来说，保证了delve实现DWARF解析、调试功能的完备性。
 
@@ -238,8 +238,6 @@ go-delve/delve里面dwarf操作相关的部分主要是在package `pkg/dwarf`中
 - pkg/dwarf/op: DWARF中定义了很多的操作指令，这个package主要是实现这些指令的操作。
 
 - pkg/dwarf/reader: 在标准库dwarf.Reader上的进一步封装，以实现更加方便的DWARF信息访问。
-
-- pkg/dwarf/util: 提供了一些DWARF数据解析需要用到的buffer实现，以及读取LEB128编解码、读取字符串表中字符串（以null结尾）的工具函数。
 
 ### 本节小结
 
