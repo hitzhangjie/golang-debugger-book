@@ -4,6 +4,12 @@
 
 `ld.Main` 里与 DWARF 有关的处理分三步：`dwarfGenerateDebugInfo` 在符号名 mangle 之前生成内容，`dwarfGenerateDebugSyms` 在 text 地址分配之后生成布局，`dwarfcompress` 在最后压缩 section。
 
+同一张流程图的下半部分，是 `go tool link` 把各个包的 `*.o` 链接成可执行文件的过程。下面先看链接器这一段，方便把本节要讲的 DWARF 生成，放到合并符号、写出 `.debug_*` 的流程里定位。
+
+<div style="max-width:720px; width:100%; aspect-ratio:170/54.3; overflow:hidden;">
+  <img alt="go tool link 链接流程" src="../../7-headto-sym-debugger/assets/how_objfile_created.svg" style="width:100%; height:auto; display:block; margin-top:-95.41%;" />
+</div>
+
 ### ld.Main()→DWARF 生成三步
 
 file: cmd/link/internal/ld/main.go

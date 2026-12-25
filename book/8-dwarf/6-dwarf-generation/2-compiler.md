@@ -2,6 +2,12 @@
 
 编译器按包编译。每编译一个包，它在生成机器指令的同时，把将来调试器要用的信息编码成一个个 `LSym`：编译单元信息、包级变量和常量、每个函数的 DIE、行号表，最后还有跨包内联变量的修正。这些符号的类型是 `SDWARF*`，而不是最终的 `.debug_*` section——把它们合并、补地址、排布成 section 是链接器的事（8.6.3）。本节沿着 `gc.Main()` 的调度流程，看编译器依次做了哪几件事、每一步产出了什么符号。
 
+第7章 7.3 画过一张从 `go tool compile` 到 `go tool link` 的整体流程图。下面先看其中编译器这一段，方便把本节要讲的 DWARF 生成，放到 `*.go` 编译成 `*.o` 的流程里定位。
+
+<div style="max-width:720px; width:100%; aspect-ratio:170/160.5; overflow:hidden;">
+  <img alt="go tool compile 编译流程" src="../../7-headto-sym-debugger/assets/how_objfile_created.svg" style="width:100%; height:auto; display:block;" />
+</div>
+
 ### gc.Main()→dwarfgen.RecordFlags()
 
 **把影响构建结果的编译参数记录进 DWARF，方便调试器查看 tracee 的构建配置**
