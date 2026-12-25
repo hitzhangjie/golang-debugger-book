@@ -4,15 +4,13 @@
 
 ### DWARF数据存储
 
-标准库提供了package `debug/dwarf` 来读取go编译工具链生成的DWARF数据，比如.debug_info、.debug_line等。
-
-go生成DWARF调试信息时，会对DWARF信息进行压缩再存储到不同的section中。比如描述types、variables、function定义的数据，开启压缩前是存储在.debug_info中，开启压缩后则被存储到.zdebug_info中，通常采用的是zlib压缩算法。在早期版本的 `go-delve/delve` 实现中就是这么做的，但是实际情况是，ELF section中有个标识字段 `Compressed` 来表示Section中的数据是否开启了压缩，在go新版本中，压缩后的调试信息也不会再写到 .zdebug_ 相关sections了，而是统一写入 .debug_ sections中，同时设置标识位 `Compressed=true`。
-
-编译构建go程序时可以指定链接器选项 `go build -ldflags=-compressdwarf=false`来禁用dwarf数据压缩，有些DWARF信息查看的工具比较陈旧，不支持解压缩，此时可以考虑关闭dwarf数据压缩。`debug/dwarf`有提供了DWARF信息读取的能力，并且对上述这些过去的设计实现有做兼容处理。美中不足的是，`debug/dwarf`**未提供调用栈信息的读取**，这部分功能需要自行实现。
+Go 工具链默认会压缩 DWARF 节：早期版本使用 `.zdebug_*` 节名，较新版本统一使用 `.debug_*` 节名，并在 ELF 节头中设置 `SHF_COMPRESSED` 标志。`debug/elf` 与 `debug/dwarf` 已经透明兼容这两种格式的解压缩，调用方无需关心底层细节。`debug/dwarf` 不支持读取 `.debug_frame` 中的调用帧信息（CFI），这部分需要自行实现。
 
 ### 数据类型及关系
 
-package `debug/dwarf`中的相关重要数据结构，如下图所示：
+8.3–8.5 介绍过 DWARF 的数据模型：`.debug_info` 中由 Tag 和 Attr 构成的 DIE 树，以及 `.debug_line` 中按编译单元组织的行号表。`debug/dwarf` 的核心数据结构正是这些概念的直接映射，结合下面的类图，就能看到这些数据在标准库中的对应关系。
+
+package `debug/dwarf` 中的相关重要数据结构如下图所示：
 
 ![image-20201206022523363](assets/image-20201206022523363.png)
 
@@ -24,7 +22,7 @@ package `debug/dwarf`中的相关重要数据结构，如下图所示：
 
 ### 常用操作及示例
 
-前面大致介绍了标准库提供的支持、局限性，以及标准库的大致使用方式，接下来我们提供几个示例来演示如何读取并解析DWARF调试信息，如何从中提取我们关心的内容。
+前面大致介绍了标准库提供的支持、局限性，以及标准库的大致使用方式，接下来我们提供几个示例来演示如何读取并解析DWARF调试信息，如何从中提取我们关心的内容。完整可运行的配套示例代码位于 [godwarf_test](https://github.com/hitzhangjie/godwarf_test)。
 
 #### 读取DWARF数据
 
@@ -63,37 +61,9 @@ func main() {
 
 #### 读取编译单元信息
 
-当从elf文件拿到DWARF数据dwarf.Data之后，就可以从dwarf.Data中读取感兴趣的数据。在读取之前要理解DWARF数据的组织方式，以及go标准库实现的一点内容。
+当从 ELF 文件拿到 `dwarf.Data` 之后，就可以从中读取感兴趣的数据。在读取之前，需要先理解 DWARF 数据的组织方式，以及 Go 工具链在编译单元划分上的特点。
 
-工程中go按照package来组织，一个包对应着一个编译单元，如果有汇编文件，每个汇编文件单独作为一个编译单元，每个编译单元对应着一个目标文件。C/C++里常见每个源文件一个编译单元。生成调试信息时每一个目标文件对应一个tag类型为DW_TAG_compile_unit的DIE。该DIE的childrens又包含了其他丰富的信息，如函数、函数中的变量等，这些信息都是通过DWARF DIE来表述的。
-
-> go编译单元是如何产生的，go tool compile \*.go，每个源文件是一个编译单元？每个源文件编译完后对应着一个目标文件？联想下C和C++，每个源文件是一个独立的编译单元，每个源文件对应着一个目标文件。这点上go有些差异，大家在跑下面测试的时候可以看出来。
->
-> // A CompilationUnit represents a set of source files that are compiled
-> // together. Since all Go sources in a Go package are compiled together,
-> // there's one CompilationUnit per package that represents all Go sources in
-> // that package, plus one for each assembly file.
-> //
-> // Equivalently, there's one CompilationUnit per object file in each Library
-> // loaded by the linker.
-> //
-> // These are used for both DWARF and pclntab generation.
-> type CompilationUnit struct {
-> 	Lib       *Library      		// Our library
-> 	PclnIndex int           	// Index of this CU in pclntab
-> 	PCs       []dwarf.Range 	// PC ranges, relative to Textp[0]
-> 	DWInfo    *dwarf.DWDie  // CU root DIE
-> 	FileTable []string      	// The file table used in this compilation unit.
->
->     Consts    LoaderSym   	// Package constants DIEs
-> 	FuncDIEs  []LoaderSym // Function DIE subtrees
-> 	VarDIEs   []LoaderSym 	// Global variable DIEs
-> 	AbsFnDIEs []LoaderSym // Abstract function DIE subtrees
-> 	RangeSyms []LoaderSym // Symbols for debug_range
-> 	Textp     []LoaderSym 	// Text symbols in this CU
-> }
->
-> go中是按照package来组织的，一个包对应着一个编译单元，如果有汇编文件，每个汇编文件单独作为一个编译单元，每个编译单元对应着一个目标文件。
+C/C++ 通常每个源文件对应一个编译单元。Go 则以 package 为单位组织编译单元：一个包内的 Go 源文件合并为一个编译单元，每个汇编文件单独作为一个编译单元。生成调试信息时，每个编译单元对应一个 `DW_TAG_compile_unit` 类型的 DIE，其子 DIE 包含函数、变量等信息。
 
 `rd := dwarf.Data.Reader()`会返回一个reader对象，通过 `rd.Next()`能够让我们遍历ELF文件中所有的DIE，因为所有的编译单元、类型、变量、函数这些都是通过DIE来表示的，我们也就具备了遍历ELF文件中所有编译单元及编译单元中定义的类型、变量、函数的能力。
 
@@ -453,21 +423,15 @@ found pc: 0x4b85af
 
 程序正确找到了上述源文件位置对应的虚拟内存地址。
 
-读者朋友可能想问，为什么示例程序中不显示出源文件位置对应的函数定义呢？这里涉及到对.[z]debug_frame调用栈信息表的读取、解析，有了这部分信息才能构建FDE (Frame Descriptor Entry），才能得到指令的虚拟内存地址所在的Frame，进一步才能从Frame中获取到此栈帧对应的函数名。
-
-很遗憾go标准库不支持对这些.debug_frame等部分sections的解析，我们需要自己实现。
+读者可能会问，为什么示例只给出了源文件位置对应的虚拟地址，没有同时给出该地址所属的函数。根据 PC 查找函数名，应结合 `.debug_info` 中 `DW_TAG_subprogram` 的地址范围（`DW_AT_low_pc`、`DW_AT_high_pc`），或 Go 的 `.gopclntab`；本示例没有展开这一步。`.debug_frame` 记录的是调用帧信息（CFI），其中 FDE 只描述 PC 范围与栈展开规则，并不保存函数名。
 
 #### 读取调用栈信息
 
-elf文件中，调用栈信息表存储在.[z]debug_frame section中，go标准库 `debug/dwarf`不支持这部分信息的解析。我们将在后续章节中解释如何读取、解析、应用调用栈信息。
-
-获取当前调用栈对调试而言是非常重要的，这里大家先了解这么个事情，我们后面再一起看。
+调用栈展开依赖 `.debug_frame` 中的调用帧信息（CFI）。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。
 
 ### 本节小结
 
 本节介绍了go标准库debug/dwarf的设计以及应用，举了几个读取DWARF数据并解析编译单元、函数定义、变量、行号表信息相关的示例。
-
-本小节中也首次抛出了很多DWARF相关的专业术语，读者可能未完全理解。本小节内容作为go标准库debug/*的一部分，故在此统一进行了介绍，期间穿插DWARF相关的知识不可避免，但是概念却未在此之前详细展开（主要篇幅原因一个小节中展开不现实），读者不理解实属正常，先掌握基本用法即可。
 
 标准库能读 `.debug_info`、`.debug_line`，但读不了 `.debug_frame`，也没有提供类型、变量、函数这些更高层的查询接口。这正是 8.8 要比较标准库和 delve、并说明 godbgv2 为什么自研的原因，也是第9章实现符号层时要自己补上的部分。如果你对 DIE、Tag、Attribute、行号表这些概念还不熟，可以回到 8.3–8.5 再看一遍。
 
