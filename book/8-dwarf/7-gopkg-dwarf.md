@@ -683,17 +683,13 @@ $ go run main.go ../testdata/demo 0x4bcee8
 
 到这里，源文件位置和虚拟地址之间的双向转换就都能做了。
 
+> ps: Go 程序里还有一份 `.gopclntab`，Go runtime 用它打印 panic 调用栈、配合 GC 等内部工作。它是 Go 特有的私有格式，会随 Go 版本变化，并且只适用于 Go 程序。因此调试器不走 `.gopclntab` 这条路，统一使用标准 DWARF（`.debug_info` + `.debug_line`）完成符号化。
+
 #### 读取调用栈信息
 
 调用栈展开依赖 `.debug_frame` 中的调用帧信息（CFI）。`debug/dwarf` 不支持读取这一节，需要自行实现。我们将在后续章节中解释如何读取、解析并应用这些信息。
 
-#### 示例答疑
-
-前面的行号表示例已经能把 PC 翻译成函数名和源文件行号。读者接下来通常会问两件事：为什么不用 `.gopclntab` 查函数名，以及 `.debug_frame` 里的 FDE 能不能直接给出当前函数。
-
-Go 程序里还有一份 `.gopclntab`，Go runtime 用它打印 panic 调用栈、配合 GC 等内部工作。它是 Go 特有的私有格式，会随 Go 版本变化，并且只适用于 Go 程序。我们的调试器不走 `.gopclntab` 这条路，统一使用标准 DWARF（`.debug_info` + `.debug_line`）完成符号化。
-
-`.debug_frame` 里的 FDE 带有地址范围 `[initial_location, initial_location + address_range)`，这个范围能覆盖函数体内部的 PC，因此根据 PC 可以找到对应的 FDE，并拿到函数入口地址 `initial_location`。不过，FDE 里面并不包含指向 DIE 的描述信息，既不保存函数名，也不保存指向 `.debug_info` 中对应 DIE 的偏移。找到 FDE 之后，拿不到当前 FDE 对应的函数信息；手里仍然只是一个地址，要得到函数名，最终还是得拿这个地址去查 `.debug_info` 中的 `DW_TAG_subprogram`。另外，内联函数（`DW_TAG_inlined_subroutine`）与外层函数共用同一个 FDE，只看 FDE 只能看到外层函数，看不到被内联进去的函数。
+即使 `debug/dwarf` 支持读取 `.debug_frame`，一般也不会用它来做 PC 到函数名的符号化。`.debug_frame` 里的 FDE 带有地址范围 `[initial_location, initial_location + address_range)`，这个范围能覆盖函数体内部的 PC，因此根据 PC 可以找到对应的 FDE，并拿到函数入口地址 `initial_location`。不过，FDE 里面并不包含指向 DIE 的描述信息，既不保存函数名，也不保存指向 `.debug_info` 中对应 DIE 的偏移。找到 FDE 之后，拿不到当前 FDE 对应的函数信息；手里仍然只是一个地址，要得到函数名，最终还是得拿这个地址去查 `.debug_info` 中的 `DW_TAG_subprogram`。另外，内联函数（`DW_TAG_inlined_subroutine`）与外层函数共用同一个 FDE，只看 FDE 只能看到外层函数，看不到被内联进去的函数。
 
 因此二者分工明确：`.debug_frame`（FDE）只负责展开调用栈，按当前 PC 找到对应的 FDE，计算出 CFA，并恢复每一层栈帧的返回 PC，逐层向上回溯；拿到每一层的 PC 之后，再统一交给 `.debug_info` + `.debug_line`，把 PC 翻译成函数名 + 源文件:行号。符号化这件事，由 `.debug_info` 和 `.debug_line` 完成。
 
