@@ -12,7 +12,7 @@
 
 我们先看下delve中DWARF相关的代码，这部分代码位于项目目录下的pkg/dwarf目录下，根据描述的DWARF信息的不同、用途的不同又细分为了几个不同的package。
 
-我们用tree命令来先试下pkg/dwarf这个包下的目录及文件列表：
+我们用tree命令来先看下pkg/dwarf这个包下的目录及文件列表：
 
 ```go
 ${path-to-delve}/pkg/dwarf/
@@ -74,16 +74,15 @@ ${path-to-delve}/pkg/dwarf/
 
 | package      | 作用及用途                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| dwarfbuilder | 实现了一个Builder，通过该Builder可以方便地生成不同代码结构对应的DWARF调试信息，如New()返回一个Builder并初始设置DWARF信息的header字段，然后通过返回的builder增加编译单元、数据类型、变量、函数等等。`<br>`可以说，这个Builder为快速为源码生成对应的调试信息提供了很大遍历。但是这个package对于实现调试器而言应该是没多大用处的，但是对于验证go编译工具链如何生成调试信息很有帮助。一旦能认识到go编译工具链是如何生成DWARF调试信息的，我们就可以进一步了解到该如何去解析、应用对应的调试信息。`<br>`这个package的作用更多地是用于学习、验证DWARF调试信息生成和应用的。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| frame        | .[z]debug_frame中的信息可以帮助构建CFI (Call Frame Information)，指定任意指令地址，我们便可以借助CFI计算出当前的调用栈。`<br>`DWARF信息中的编译单元可能压缩了多个go源文件，每个编译单元都以CIE (Common Information Entry) 开始，然后接下来是一系列的FDE (Frame Description Entry)。`<br>`这里定义了类型CommonInformationEntry、FrameDescriptionEntry用来分别表示CIE、FDE。FDE里面引用CIE，CIE中包含了初始指令序列，FDE中包含了自己的指令序列，结合CIE、FDE可以构建出完整的CFI表。`<br>`为了方便判断某个指令地址是否在某个FDE范围内，类型FrameDescriptionEntry中定义了方法Cover，还提供了Begin、End来给出该FDE的范围，此外它还定义了方法EstablishFrame通过状态机执行CIE、FDE中的指令序列来按需构建CFI表的全部或者一部分，方便我们计算CFA (Canonical Frame Address) ，有了它可以进一步计算出被调函数的返回地址。`<br>`有了这个返回地址，它实际是个指令地址，我们就可以计算出对应的源码位置（如文件名、行号、函数名）。将这个返回地址继续作为指令地址去迭代处理，我们就可以计算出完整的调用栈。`<br><br>`**注意：FDE中的begin、end描述的是创建、销毁栈帧及其存在期间的指令序列instructions的地址范围，详见DWARF v4 standard。**`<br>`此外还定义了类型FrameDescriptionEntries，它实际上是一个FDE的slice，只是增加了一些帮助函数，比如FDEForPC用于通过指令地址查询包含它的FDE。`<br>`每个函数都有一个FDE，每个函数的每条指令都是按照定义时的顺序来安排虚拟的内存地址的，不存在一个函数的FDE的指令范围会包括另一个函数的FDE的指令范围的情况）。 |
-| godwarf      | 这个包提供了一些基础的功能，addr.go中提供了DWARF v5中新增的.[z]debug_addr的解析能力。`<br>`sections.go中提供了读取不同文件格式中调试信息的功能，如GetDebugSectionElf能从指定elf文件中读取指定调试section的数据，并且根据section数据是否压缩自动解压缩处理。`<br>`tree.go提供了读取DIE构成的Tree的能力，一个编译单元如果不连续的话在Tree.Ranges中就存在多个地址范围，当判断一个编译单元的地址范围是否包含指定指令地址时就需要遍历Tree.Ranges进行检查，Tree.ContainsPC方法简化了这个操作。Tree.Type方法还支持读取当前TreeNode对应的类型信息。`<br>`type.go中定义了对应go数据类型的一些类型，包括基本数据类型BasicType以及基于组合扩展的CharType、UcharType、IntType等，也包括一些组合类型如StructType、SliceType、StringType等，还有其他一些类型。这些类型都是以DIE的形式存储在.[z]debug_info中的。tree.go中提供了一个非常重要的函数ReadType，它能从DWARF数据中读取定义在指定偏移量处的类型信息，并在对应类型中通过reflect.Kind来建立与go数据类型的对应关系，以后就可以很方便地利用go的reflect包来创建变量并赋值。                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| line         | 符号级调试很重要的一点是能够在指令地址与源文件名:行号之间进行转换，比如添加给语句添加断点的时候要转化成对指令地址的指令patch，或者停在某个断点处时应该显示出当前停在的源代码位置。行号表就是用来实现这个转换的，行号表被编码为一个字节码指令流，存储在.[z]debug_line中。`<br>`每个编译单元都有一个行号表，不同的编译单元的行号表数据最终会被linker合并在一起。每个行号表都有固定的结构以供解析，如header字段，然后后面跟着具体数据。`<br>`line_parser.go中提供了方法ParseAll来解析.[z]debug_line中的所有编译单元的行号表，对应类型DebugLines表示，每个编译单元对应的行号对应类型DebugLineInfo。DebugLineInfo中很重要的一个字段就是指令序列，这个指令序列也是交给一个行号表状态机去执行的，状态机实现定义在state_machine.go中，状态机执行后就能构建出完整的行号表。`<br>`有了完整的行号表，我们就可以根据pc去查表来找到对应的源码行。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| loclist      | 描述对象在内存中的位置可以用位置表达式，也可以用位置列表。如果在对象生命周期中对象的位置可能发生变化，那么就需要一个位置列表来描述。再者，如果一个对象在内存中的存储不是一个连续的段，而是多个不相邻的段合并起来，那这种也需要用位置列表来描述。`<br>`在DWARF v2~v4中，位置列表信息存储在.[z]debug_loc中，在DWARF v5中，则存储在.[z]debug_loclist中。loclist包分别针对旧版本（DWARF v2~v4）、新版本（DWARF v5）中的位置列表予以了支持。`<br>`这个包中定义了Dwarf2Reader、Dwarf5Reader分别用来从旧版本、新版本的位置列表原始数据中读取位置列表。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| op           | 先看op.go，DWARF中前面讲述地址表达式的运算时，提到了地址运算是通过执行一个基于栈操作的程序指令列表来完成的。程序指令都是1字节码指令，这里的字节码在当前package中均有定义，其需要的操作数就在栈中，每个字节码指令都有一个对应的函数stackfn，该函数执行时会对栈中的数据进行操作，取操作数并将运算结果重新入栈。最终栈顶元素即结果。`<br>`opcodes.go中定义了一系列操作码、操作码到名字映射、操作码对应操作数数量。`<br>`registers.go定义了DWARF关心的寄存器列表的信息DwarfRegisters，还提供了一些遍历的方法，如返回指定编号对应的的寄存器信息DwarfRegister、返回当前PC/SP/BP寄存器的值。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| reader       | 该包定义了类型Reader，它内嵌了go标准库中的dwarf.Reader来从.[z]debug_info中读取DIE信息，每个DIE在DWARF中被组织成一棵树的形式，每个DIE对应一个dwarf.Entry，它包括了此前提及的Tag以及[]Field（Field中记录了Attr信息），此外还记录了DIE的Offset、是否包含孩子DIE。`<br>`这里的Reader，还定义了一些其他函数如Seek、SeekToEntry、AddrFor、SeekToType、NextType、SeekToTypeNamed、FindEntryNamed、InstructionsForEntryNamed、InstructionsForEntry、NextMemberVariable、NextPackageVariable、NextCompileUnit。`<br>`该包还定义了类型Variable，其中嵌入了描述一个变量的DIE构成的树godwarf.Tree。它还提供了函数Variables用来从指定DIE树中提取包含的变量列表。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| dwarfbuilder | 实现了一个Builder，通过该Builder可以方便地生成不同代码结构对应的DWARF调试信息，如New()返回一个Builder并初始设置DWARF信息的header字段，然后通过返回的builder增加编译单元、数据类型、变量、函数等等。<br>可以说，这个Builder为快速为源码生成对应的调试信息提供了很大便利。但是这个package对于实现调试器而言应该是没多大用处的，但是对于验证go编译工具链如何生成调试信息很有帮助。一旦能认识到go编译工具链是如何生成DWARF调试信息的，我们就可以进一步了解到该如何去解析、应用对应的调试信息。<br>这个package的作用更多地是用于学习、验证DWARF调试信息生成和应用的。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| frame        | .[z]debug_frame中的信息可以帮助构建CFI (Call Frame Information)，指定任意指令地址，我们便可以借助CFI计算出当前的调用栈。<br>`.debug_frame` 由 CIE (Common Information Entry) 和 FDE (Frame Description Entry) 两种条目组成，CIE 保存多个 FDE 共用的信息，每个 FDE 通过引用 CIE 来配合构建完整的 CFI 表。<br>这里定义了类型CommonInformationEntry、FrameDescriptionEntry用来分别表示CIE、FDE。FDE里面引用CIE，CIE中包含了初始指令序列，FDE中包含了自己的指令序列，结合CIE、FDE可以构建出完整的CFI表。<br>为了方便判断某个指令地址是否在某个FDE范围内，类型FrameDescriptionEntry中定义了方法Cover，还提供了Begin、End来给出该FDE的范围，此外它还定义了方法EstablishFrame通过状态机执行CIE、FDE中的指令序列来按需构建CFI表的全部或者一部分，方便我们计算CFA（规范帧地址，Canonical Frame Address），有了它可以进一步计算出被调函数的返回地址。<br>有了这个返回地址，它实际是个指令地址，我们就可以计算出对应的源码位置（如文件名、行号、函数名）。将这个返回地址继续作为指令地址去迭代处理，我们就可以计算出完整的调用栈。<br><br>**注意：FDE中的begin、end描述的是创建、销毁栈帧及其存在期间的指令序列instructions的地址范围，详见DWARF v4 standard。**<br>此外还定义了类型FrameDescriptionEntries，它实际上是一个FDE的slice，只是增加了一些帮助函数，比如FDEForPC用于通过指令地址查询包含它的FDE。<br>通常每个函数对应一个 FDE（代码地址范围不连续时可能对应多个 FDE），每个函数的每条指令都是按照定义时的顺序来安排虚拟的内存地址的，不存在一个函数的FDE的指令范围会包括另一个函数的FDE的指令范围的情况。 |
+| godwarf      | 这个包提供了一些基础的功能，addr.go中提供了DWARF v5中新增的.[z]debug_addr的解析能力。<br>sections.go中提供了读取不同文件格式中调试信息的功能，如GetDebugSectionElf能从指定elf文件中读取指定调试section的数据，并且根据section数据是否压缩自动解压缩处理。<br>tree.go提供了读取DIE构成的Tree的能力，一个编译单元如果不连续的话在Tree.Ranges中就存在多个地址范围，当判断一个编译单元的地址范围是否包含指定指令地址时就需要遍历Tree.Ranges进行检查，Tree.ContainsPC方法简化了这个操作。Tree.Type方法还支持读取当前Tree对应的类型信息。<br>type.go中定义了对应go数据类型的一些类型，包括基本数据类型BasicType以及基于组合扩展的CharType、UcharType、IntType等，也包括一些组合类型如StructType、SliceType、StringType等，还有其他一些类型。这些类型都是以DIE的形式存储在.[z]debug_info中的。`type.go` 中提供了一个非常重要的函数 `ReadType`，它能从DWARF数据中读取定义在指定偏移量处的类型信息，并在对应类型中通过reflect.Kind来建立与go数据类型的对应关系，以后就可以很方便地利用go的reflect包来创建变量并赋值。                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| line         | 符号级调试很重要的一点是能够在指令地址与源文件名:行号之间进行转换，比如给语句添加断点的时候要转化成对指令地址的指令patch，或者停在某个断点处时应该显示出当前停在的源代码位置。行号表就是用来实现这个转换的，行号表被编码为一个字节码指令流，存储在.[z]debug_line中。<br>每个编译单元都有一个行号表，不同的编译单元的行号表数据最终会被linker合并在一起。每个行号表都有固定的结构以供解析，如header字段，然后后面跟着具体数据。<br>line_parser.go中提供了方法ParseAll来解析.[z]debug_line中的所有编译单元的行号表，对应类型DebugLines表示，每个编译单元的行号表对应类型 `DebugLineInfo`。DebugLineInfo中很重要的一个字段就是指令序列，这个指令序列也是交给一个行号表状态机去执行的，状态机实现定义在state_machine.go中，状态机执行后就能构建出完整的行号表。<br>有了完整的行号表，我们就可以根据pc去查表来找到对应的源码行。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| loclist      | 描述对象在内存中的位置可以用位置表达式，也可以用位置列表。如果在对象生命周期中对象的位置可能发生变化，那么就需要一个位置列表来描述。对象分散存放在不相邻的位置时，由位置表达式中的 `DW_OP_piece` 描述；位置列表用于描述对象位置随 PC 变化。<br>在DWARF v2~v4中，位置列表信息存储在.[z]debug_loc中，在DWARF v5中，则存储在.[z]debug_loclist中。loclist包分别针对旧版本（DWARF v2~v4）、新版本（DWARF v5）中的位置列表予以了支持。<br>这个包中定义了Dwarf2Reader、Dwarf5Reader分别用来从旧版本、新版本的位置列表原始数据中读取位置列表。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| op           | 先看op.go，DWARF中前面讲述地址表达式的运算时，提到了地址运算是通过执行一个基于栈操作的程序指令列表来完成的。程序指令都是1字节码指令，这里的字节码在当前package中均有定义，部分操作数紧跟操作码从指令流读取，其余操作数则从栈中取得，每个字节码指令都有一个对应的函数stackfn，该函数执行时会对栈中的数据进行操作，取操作数并将运算结果重新入栈。最终栈顶元素即结果。<br>opcodes.go中定义了一系列操作码、操作码到名字映射、操作码对应操作数数量。<br>regs.go定义了DWARF关心的寄存器列表的信息DwarfRegisters，还提供了一些便利的方法，如返回指定编号对应的寄存器信息DwarfRegister、返回当前PC/SP/BP寄存器的值。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| reader       | 该包定义了类型Reader，它内嵌了go标准库中的dwarf.Reader来从.[z]debug_info中读取DIE信息，每个DIE在DWARF中被组织成一棵树的形式，每个DIE对应一个dwarf.Entry，它包括了此前提及的Tag以及[]Field（Field中记录了Attr信息），此外还记录了DIE的Offset、是否包含孩子DIE。<br>这里的Reader，还定义了一些其他函数如Seek、SeekToEntry、AddrFor、SeekToType、NextType、SeekToTypeNamed、FindEntryNamed、InstructionsForEntryNamed、InstructionsForEntry、NextMemberVariable、NextPackageVariable、NextCompileUnit。<br>该包还定义了类型Variable，其中嵌入了描述一个变量的DIE构成的树godwarf.Tree。它还提供了函数Variables用来从指定DIE树中提取包含的变量列表。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | regnum       | 定义了寄存器编号与寄存器名称的映射关系，提供了函数快速双向查询。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| leb128       | 实现了几个工具函数：从一个sleb128编码的reader中读取一个int64；从一个uleb128编码的reader中读取一个uint64；对一个int64按sleb128编码后写入writer；对一个uint64按uleb128编码后写入writer。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| dwarf        | 实现了几个工具函数：从DWARF数据中读取基本信息（长度、dwarf64、dwarf版本、字节序），读取包含的编译单元列表及对应的版本信息，从buffer中读取DWARF string，从buffer中按指定字节序读取Uint16、Uint32、Uint64，按指定字节序编码一个Uint32、Uint64并写入buffer。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| util         | 实现了几个工具函数：从一个sleb128编码的reader中读取一个int64；从一个uleb128编码的reader中读取一个uint64；对一个int64按sleb128编码后写入writer；对一个uint64按uleb128编码后写入writer。此外还从DWARF数据中读取基本信息（长度、dwarf64、dwarf版本、字节序），读取包含的编译单元列表及对应的版本信息，从buffer中读取DWARF string，从buffer中按指定字节序读取Uint16、Uint32、Uint64，按指定字节序编码一个Uint32、Uint64并写入buffer。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 `github.com/go-delve/delve/pkg/dwarf` 沉淀了 delve 对 DWARF 数据读写操作的支持。手写一个完备的 DWARF 解析库，要精通 DWARF 调试信息标准，还要了解 Go 编译工具链在从 DWARF v4 演变到 DWARF v5 的过程中所做的各种调整，工作量还是很大的。本书会参考它的设计，在 godbgv2 中自研我们需要的 API；本节先用它做对照实验，验证每个 API 背后的数据，而不是把整个库搬进 godbgv2。
 
@@ -113,7 +112,7 @@ func Test_ElfReadDWARF(t *testing.T) {
 	}
 
 	for _, s := range sections {
-		b, err := godwarf.GetDebugSection(f, s)
+		b, err := godwarf.GetDebugSectionElf(f, s)
 		assert.Nil(t, err)
 		t.Logf(".[z]debug_%s data size: %d", s, len(b))
 	}
@@ -272,7 +271,7 @@ $ go test -run Test_DWARFReadTypes2
     ...
 ```
 
-可以看到输出结果中显示编译单元runtime中定义了类型main.Student，奇怪了为什么是编译单元runtime中而非main，源码中命名是main.Student定义在package main中的。这里的编译单元可能会合并多个go源文件对应的目标文件，因此这个问题也就好理解了。
+可以看到输出结果中显示编译单元 runtime 中定义了类型 main.Student。奇怪的是，为什么出现在编译单元 runtime 中，而不是 main？源码中 `main.Student` 定义在 `package main` 中。这里先记下这一现象，后面再结合 DIE 的归属关系来理解。
 
 我们现在还可以按照类型名定位对应的类型DIE：
 
@@ -365,20 +364,20 @@ func Test_DWARFReadVariable(t *testing.T) {
 		assert.Nil(t, err)
 		fmt.Println("DIE type:", ee)
 
-		// 查看变量s对应的地址 [lowpc, highpc, instruction]
+		// 查看变量 s 的位置表达式（DW_AT_location）
 		fmt.Println("location:", entry.Val(dwarf.AttrLocation))
   
-		// 最后在手动校验下main.Student的类型与上面看到的变量的类型是否一致
+		// 最后再手动校验下main.Student的类型与上面看到的变量的类型是否一致
 		// 应该满足：main.Student DIE的位置 == 变量的类型的位置偏移量
 		typeEntry, err := rd.SeekToTypeNamed("main.Student")
 		assert.Nil(t, err)
-		assert.Equal(t, typeEntry.Val(dwarf.AttrType), variableTypeEntry.Offset)
+		assert.Equal(t, typeEntry.Offset, ee.Offset)
 		break
 	}
 }
 ```
 
-上面我们查看了变量的DIE、对应类型的DIE、该变量的内存地址，运行 `go test -run Test_DWARFReadVariable -v`查看运行结果：
+上面我们查看了变量的DIE、对应类型的DIE、该变量的位置表达式（`[145 168 127]` 即 `DW_OP_fbreg -88`，表示相对帧基址的偏移），运行 `go test -run Test_DWARFReadVariable -v`查看运行结果：
 
 ```bash
 $ go test -run Test_DWARFReadVariable -v
@@ -394,7 +393,7 @@ ok      github.com/hitzhangjie/codemaster/dwarf/test    0.023s
 
 ```
 
-注意，在上述测试用例的尾部，我们还校验了变量 `s:=main.Student{}`的类型定义的位置偏移量与类型 `main.Student`的定义位置进行了校验。
+注意，在上述测试用例的尾部，我们还校验了变量 `s:=main.Student{}` 的类型定义位置偏移量，是否与类型 `main.Student` 的定义位置一致。
 
 #### 读取函数定义
 
@@ -443,7 +442,7 @@ PASS
 ok      github.com/hitzhangjie/codemaster/dwarf/test    41.679s
 ```
 
-go程序中除了上述tag为DW_TAG_subprogram的DIE与函数有关，DW_TAG_subroutine_type、DW_TAG_inlined_subroutine_type、DW_TAG_inlined_subroutine也与之有关，后面有机会再展开介绍。
+go程序中除了上述tag为DW_TAG_subprogram的DIE与函数有关，DW_TAG_subroutine_type、DW_TAG_inlined_subroutine也与之有关，后面有机会再展开介绍。
 
 #### 读取行号表信息
 
@@ -454,7 +453,7 @@ func Test_DWARFReadLineNoTable(t *testing.T) {
 	f, err := elf.Open("fixtures/elf_read_dwarf")
 	assert.Nil(t, err)
 
-	dat, err := godwarf.GetDebugSection(f, "line")
+	dat, err := godwarf.GetDebugSectionElf(f, "line")
 	assert.Nil(t, err)
 
 	lineToPCs := map[int][]uint64{10: nil, 12: nil, 13: nil, 14: nil, 15: nil}
@@ -462,7 +461,6 @@ func Test_DWARFReadLineNoTable(t *testing.T) {
 	debuglines := line.ParseAll(dat, nil, nil, 0, true, 8)
 	fmt.Println(len(debuglines))
 	for _, line := range debuglines {
-		//fmt.Printf("idx-%d\tinst:%v\n", line.Instructions)
 		line.AllPCsForFileLines("/root/dwarftest/dwarf/test/fixtures/elf_read_dwarf.go", lineToPCs)
 	}
 
@@ -472,7 +470,7 @@ func Test_DWARFReadLineNoTable(t *testing.T) {
 }
 ```
 
-我们首先读取测试程序fixtures/elf_read_dwarf这个文件，然后从中提取.[z]debug_line section，然后调用 `line.ParseAll(...)`来解析.[z]debug_line中的数据，这个函数只是解析行号表序言然后将行号表字节码指令读取出来，并没有真正执行字节码指令来构建行号表。
+我们首先读取测试程序fixtures/elf_read_dwarf这个文件，然后从中提取.[z]debug_line section，然后调用 `line.ParseAll(...)`来解析.[z]debug_line中的数据，这个函数只是解析行号表序言然后将行号表字节码指令读取出来，并没有真正执行字节码指令来构建行号表。调用 `AllPCsForFileLines` 时传入的源文件路径是硬编码的，必须与 DWARF 行号表中记录的源文件路径一致，否则无法查到对应的 PC。
 
 什么时候构建行号表呢？当我们按需进行查询时，line.DebugLines内部就会通过内部的状态机来执行字节码指令，完成这张虚拟的行号表的构建。
 
@@ -496,7 +494,7 @@ func Test_DWARFReadLineNoTable(t *testing.T) {
 15:}
 ```
 
-我们取上述源文件中的第10、12、13、14、15行还用来查询其对应的指令的PC值，`line.AllPCsForFileLines`将协助完成这项操作，并将结果存储到传入的map中。然后我们将这个map打印出来。
+我们取上述源文件中的第10、12、13、14、15行用来查询其对应的指令的PC值，`line.AllPCsForFileLines`将协助完成这项操作，并将结果存储到传入的map中。然后我们将这个map打印出来。
 
 运行测试命令 `go test -run Test_DWARFReadLineNoTable -v`，运行结果如下：
 
@@ -513,14 +511,13 @@ lineNo:[elf_read_dwarf.go:10] -> PC:[]
 --- PASS: Test_DWARFReadLineNoTable (0.00s)
 PASS
 
-Process finished with the exit code 0
 ```
 
-我们可以看到源码中的lineno被映射到了对应的PC slice，因为有的源码语句可能对应着多条机器指令，指令地址当然也就有多个，这个很好理解，先不深究。可是按我们之前理解的行号表设计，每个行号处，只保留一个指令地址就可以了，为什么这里会有多个指令地址呢？
+我们可以看到源码中的lineno被映射到了对应的PC slice，因为有的源码语句可能对应着多条机器指令，指令地址当然也就有多个，这个很好理解，先不深究。一行源码也可能对应多个被标记为推荐断点位置的指令地址。可是按我们之前理解的行号表设计，每个行号处，只保留一个指令地址就可以了，为什么这里会有多个指令地址呢？
 
 我们先看下 `elf_read_dwarf.go:12`，这一行对应着3条指令的PC值，为什么呢？我们先反汇编看下这几条指令地址处是什么。
 
-运行 `objdump -dS fixtures/elf_read_dwarf`，并在里面检索上述几个地址，图中已用符号>标注）。
+运行 `objdump -dS fixtures/elf_read_dwarf`，并在里面检索上述几个地址，下面已用符号 `>` 标注。
 
 ```bash
 func main() {
@@ -555,10 +552,10 @@ func main() {
 这几条指令地址处确实比较特殊：
 
 - 0x4b8640，该地址是函数的入口地址；
-- 0x4b8742，该地址对应的是runtime.morestack_noctxt的位置，对go协程栈有过了解的都清楚，该函数会检查是否需要将当前函数的栈帧扩容；
-- 0x4b8658，该地址则是在按需扩容栈帧后的分配栈帧动作；
+- `0x4b8742` 是栈空间不足时调用 `runtime.morestack_noctxt` 扩容的分支；
+- `0x4b8658` 是栈检查通过后为当前函数正常分配栈帧；
 
-虽然这几个地址比较特殊，看上去也比较重要，但是为什么会关联3个PC值还是让人费解，我们继续看下elf_read_dwarf.go:14，并检索对应的指令位置（图中已用符号>标注）。
+虽然这几个地址比较特殊，看上去也比较重要，但是为什么会关联3个PC值还是让人费解，我们继续看下elf_read_dwarf.go:14，并检索对应的指令位置（下面已用符号 `>` 标注）。
 
 ```bash
         fmt.Println(s)
@@ -584,12 +581,12 @@ func main() {
 一起来看下这两条指令地址有什么特殊的：
 
 - 0x4b8680，该地址处的指令很明显是准备调用函数fmt.Println(s)前的一些准备动作，具体做什么也不用关心无非是准备参数、返回值这些；
-- 0x4b86c0，该地址处的指令很明显是准备调用运行时函数runtime.convT2E，应该是将string变量s转换成eface，然后再交给后续的fmt.Println去打印；
+- 0x4b86c0，该地址处的指令很明显是准备调用运行时函数runtime.convT2E，应该是将 `Student` 类型的变量 `s` 转换成 eface（`interface{}`），然后再交给后续的fmt.Println去打印；
 
 这么分析下来，一个lineno对应多个PC的情况下也没什么大问题，我们可以使用其中的任何一个作为断点来设置，这么想似乎也没什么不对，那为什么要有多个PC值呢？
 
-- 这是bug吗？应该不是，我认为这是go编译器、链接器有意这样生成的。
-- 为什么这样生成呢？首先可以肯定的是，`line.AllPCsForFileLines`已经是根据行号表字节码指令运算出来的lineno到PC slice的映射关系了，算出来的结果也绝不是全量存储lineno对应的所有PC值。在此基础上考虑为什么会有多个PC。假设我们想对程序分析地更透彻一点，除了用户程序还可能包含go runtime等各种细节，如runtime.convT2E、runtime.morestack_noctxt，如果编译器、链接器指导生成的DWARF中包含了这样的字节码指令，有意让同一个lineno对应多个PC，我认为只可能是为了方便更精细化的调试，允许调试器不仅调试用户代码，也允许调试go runtime本身。
+- 这是bug吗？应该不是。`line.AllPCsForFileLines` 收集的是被标记为推荐断点位置（`is_stmt`）的指令地址，并不是该行对应的全部 PC。
+- 对 `func main()` 这一行来说，函数入口、栈检查之后的正常分配栈帧，以及栈空间不足时进入 morestack 的分支，都被标成了推荐断点位置；这些地址都归在这一行，并且都位于 `main.main` 内部，因此同一行会对应多个 PC。
 
 关于行号表的读取和说明就先到这，我们后续用到的时候会进一步展开。
 
@@ -603,7 +600,7 @@ func Test_DWARFReadCFITable(t *testing.T) {
 	assert.Nil(t, err)
 
 	// 解析.[z]debug_frame中CFI信息表
-	dat, err := godwarf.GetDebugSection(f, "frame")
+	dat, err := godwarf.GetDebugSectionElf(f, "frame")
 	assert.Nil(t, err)
 	fdes, err := frame.Parse(dat, binary.LittleEndian, 0, 8, 0)
 	assert.Nil(t, err)
@@ -622,7 +619,7 @@ func Test_DWARFReadCFITable(t *testing.T) {
 		fmt.Printf("retAddReg: %s\n", regnum.AMD64ToName(fc.RetAddrReg))
 		switch fc.CFA.Rule {
 		case frame.RuleCFA:
-			fmt.Printf("cfa: rule:RuleCFA, CFA=(%s)+%#x\n", regnum.ARM64ToName(fc.CFA.Reg), fc.CFA.Offset)
+			fmt.Printf("cfa: rule:RuleCFA, CFA=(%s)+%#x\n", regnum.AMD64ToName(fc.CFA.Reg), fc.CFA.Offset)
 		default:
 		}
 	}
@@ -635,17 +632,13 @@ func Test_DWARFReadCFITable(t *testing.T) {
 
 在读取行号表信息时，我们了解到0x4b8640这个地址为main.main的入口地址，我们不妨拿这条指令来进一步做下测试。我们遍历所有的FDE来检查到底哪个FDE的指令地址范围包含main.main入口指令0x4b8640。
 
-> ps: 其实这里的遍历+fde.Cover(pc)可以通过通过fdes.FDEForPC代替，这里只是为了演示FrameDescriptionEntry提供了Cover方法。
+> ps: 其实这里的遍历+fde.Cover(pc)可以通过fdes.FDEForPC代替，这里只是为了演示FrameDescriptionEntry提供了Cover方法。
 
-当找到的时候，我们就检查要计算当前pc 0x4b8640对应的CFA（Canonical Frame Address）。估计对CFA的概念又不太清晰了，再解释下CFA的概念：
-
-> **DWARFv5 Call Frame Information L8:L12**:
->
-> An area of memory that is allocated on a stack called a “call frame.” The call frame is identiﬁed by an address on the stack. We refer to this address as the Canonical Frame Address or CFA. Typically, the CFA is deﬁned to be the value of the stack pointer at the call site in the previous frame (which may be different from its value on entry to the current frame).
+当找到的时候，我们就计算当前pc 0x4b8640对应的CFA（规范帧地址，Canonical Frame Address）。CFA 的概念详见 8.5.3。
 
 有了这个CFA我们就可以找到当前pc对应的栈帧以及caller的栈帧，以及caller的caller的栈帧……每个函数调用对应的栈帧中都有返回地址，返回地址实际为指令地址，借助行号表我们又可以将指令地址映射为源码中的文件名和行号，这样就可以很直观地显示当前pc的调用栈信息。
 
-当然，CFI信息表提供的不光是CFA的计算，它还记录了指令执行过程中对其他寄存器的影响，因此还可以显示不同栈帧中时寄存器的值。通过在不同栈帧中游走，还可以看到栈帧中定义的局部变量的值。
+当然，CFI信息表提供的不光是CFA的计算，它还记录了指令执行过程中对其他寄存器的影响，因此还可以显示不同栈帧中的寄存器的值。通过在不同栈帧中游走，还可以看到栈帧中定义的局部变量的值。
 
 关于CFI的使用我们就先简单介绍到这，后面实现符号级调试时再进一步解释。
 
