@@ -57,7 +57,7 @@ func main() {
 }
 ```
 
-运行测试 `go run main.go ../testdata/loop2`，程序只是简单地打印一行读取成功的信息，在此基础上我们将实现DWARF数据中各类信息的读取。
+运行测试 `go run main.go ../testdata/demo`，程序只是简单地打印一行读取成功的信息，在此基础上我们将实现DWARF数据中各类信息的读取。
 
 #### 读取编译单元信息
 
@@ -119,10 +119,10 @@ func iterateComplilationUnit(dw *dwarf.Data) error {
 }
 ```
 
-执行测试 `go run main.go ../testdata/loop2`，程序输出了如下信息：
+执行测试 `go run main.go ../testdata/demo`，程序输出了如下信息：
 
 ```bash
- $ go run main.go ../testdata/loop2
+ $ go run main.go ../testdata/demo
 
 Tag           Name                      Language   StmtList   LowPC     Ranges   Others
 CompileUnit   sync                      22         0          4724928   0
@@ -291,7 +291,7 @@ func printEntry(entry *dwarf.Entry) {
 
 在执行测试之前，我们也说一下用来测试的源程序，注意我们在main.main中定义了一个变量pid。
 
-**testdata/loop2.go**
+**testdata/demo.go**
 
 ```go
  1  package main
@@ -313,10 +313,10 @@ func printEntry(entry *dwarf.Entry) {
 
 ```
 
-执行测试 `go run main.go ../testdata/loop2`，程序输出如下信息：
+执行测试 `go run main.go ../testdata/demo`，程序输出如下信息：
 
 ```bash
-$ go run main.go ../testdata/loop2 
+$ go run main.go ../testdata/demo 
 children: true
 offset: 324423
 tag: Subprogram
@@ -327,7 +327,7 @@ attr: FrameBase [156] ClassExprLoc
 attr: DeclFile 2 ClassConstant
 attr: External true ClassFlag
 
-main.main is defined in /root/debugger101/testdata/loop2.go
+main.main is defined in /root/debugger101/testdata/demo.go
 
 children: false
 offset: 324457
@@ -338,7 +338,7 @@ attr: Type 221723 ClassReference
 attr: Location [145 160 127] ClassExprLoc
 ```
 
-上面程序中打印了main.main对应的subprogram的详细信息，并展示了main.main是定义在testdata/loop2.go这个源文件中（行信息依赖行表，稍后介绍），还展示了main.main中定义的局部变量pid。
+上面程序中打印了main.main对应的subprogram的详细信息，并展示了main.main是定义在testdata/demo.go这个源文件中（行信息依赖行表，稍后介绍），还展示了main.main中定义的局部变量pid。
 
 遍历编译单元CompileUnit，并从编译单元中依次读取各个函数Subprogram，以及函数中定义的一系列变量Variable的过程，大致可以由上述示例所覆盖。当然我们还要提取更多信息，比如函数定义在源文件中的行号信息、变量在源文件中的行号、列号信息等等。
 
@@ -355,7 +355,7 @@ func main() {
     ...
     err = parseDwarf(dw)
     ...
-    pc, err := find("/root/debugger101/testdata/loop2.go", 16)
+    pc, err := find("/root/debugger101/testdata/demo.go", 16)
     if err != nil {
         panic(err)
     }
@@ -413,10 +413,10 @@ func find(file string, lineno int) (pc uint64, err error) {
 }
 ```
 
-我们查找下源文件位置 `testdata/loop2.go:16`对应的虚拟地址（当前我们是硬编码的此位置），执行测试 `go run main.go ../testdata/loop2`：
+我们查找下源文件位置 `testdata/demo.go:16`对应的虚拟地址（当前我们是硬编码的此位置），执行测试 `go run main.go ../testdata/demo`：
 
 ```bash
-$ go run main.go ../testdata/loop2
+$ go run main.go ../testdata/demo
 
 found pc: 0x4b85af
 ```
