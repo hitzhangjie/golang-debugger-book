@@ -45,8 +45,8 @@ main.main
  ├─ debugger.New()                        后端门面（此刻还没有目标进程）
  ├─ service.WireLocal(dbg)                本地模式：进程内 RPC
  │   ├─ NewListenerPipe()                 net.Pipe() → (srv, cli)
- │   ├─ go rpc2.NewServer(dbg).Accept(ln)
- │   └─ rpc.NewClient(cli) → rpc2.Client ──► cmd.Client（api.Client 契约）
+ │   ├─ go rpc.Accept(rpc.NewServer(dbg), ln)
+ │   └─ rpc.NewJSONClient(cli) → rpc.Client ──► cmd.Client（api.Client 契约）
  ├─ cmd.ServeHeadless = func(listen)      只有 --headless 分支才会用到
  └─ cmd.Execute() → rootCmd.Execute()
       ├─ RunE:    attach/exec/debug/connect ──► Client.Attach / Launch / …（也是 RPC）
@@ -60,15 +60,15 @@ main.main
 注意两个容易看漏的点：
 
 - `WireLocal` 发生在 `cmd.Execute()` **之前**。也就是说，本地模式下"连接"是进程启动时就建好的，而不是像早期实现那样"等 attach 成功后再建"。`attach` 命令自己发的那次 `Client.Attach(pid)` 同样是一次 RPC，走的就是这条已经建好的管道。
-- headless 模式并不是"另一套代码"，它只是把 `WireLocal` 的 `net.Pipe` 换成 `net.Listen("tcp", …)` 并把 `Accept` 交给 `net/rpc` 的服务端循环。客户端一侧则由 `godbg connect` 用 `service.WireRemote(addr)` 建连，然后同样进入 `startDebugSession`。
+- headless 模式并不是"另一套代码"，它只是把 `WireLocal` 的 `net.Pipe` 换成 `net.Listen("tcp", …)` 并把 accept 循环交给 JSON-RPC 服务端。客户端一侧则由 `godbg connect` 用 `service.WireRemote(addr)` 建连，然后同样进入 `startDebugSession`。
 
-前后端之间传递的东西是两类结构体：**请求参数对**与**响应消息对**。`api.Client` 有 41 个方法，每个方法在 `pkg/service/rpc2` 里都有对应的 `XxxArgs` / `XxxReply`（个别方法复用同形状的响应结构），服务端方法的形式固定为 `func (s *serverImpl) Xxx(args *XxxArgs, reply *XxxReply) error`。这三个要素（方法名、请求结构、响应结构）就是 `net/rpc` 需要的全部信息：
+前后端之间传递的东西是两类结构体：**请求参数对**与**响应消息对**。`api.Client` 有 41 个方法，每个方法在 `pkg/service/rpc` 里都有对应的 `XxxArgs` / `XxxReply`（个别方法复用同形状的响应结构），服务端方法的形式固定为 `func (s *serverImpl) Xxx(args *XxxArgs, reply *XxxReply) error`。这三个要素（方法名、请求结构、响应结构）就是 `net/rpc` 需要的全部信息：
 
-- 传输协议是标准库 `net/rpc` 的默认编码，即 `encoding/gob`；
+- 传输协议是标准库 `net/rpc/jsonrpc`：本地是 JSON-RPC over `net.Pipe`，远程是 JSON-RPC over network；
 - 调用是全同步的：`Call` 一直阻塞到收到响应，没有回调、没有事件通道；
-- 跨连接的请求/响应靠 `Request.Seq`（序号）配对，客户端用 `map[seq]*Call` 记录在途请求。
+- 跨连接的请求/响应靠 JSON-RPC 的 `id`（对应 `net/rpc` 的序号）配对，客户端用 `map[seq]*Call` 记录在途请求。
 
-`api.Client` 的三条设计原则（`pkg/service/api/client.go` 的包注释）正是为这种传输准备的：**只搬数据不打印**（后端返回数据快照，格式化由 UI 层做）、**只传值/可序列化结构**（便于 gob 编码）、**请求-响应快照语义**（不做流式/迭代器）。
+`api.Client` 的三条设计原则（`pkg/service/api/client.go` 的包注释）正是为这种传输准备的：**只搬数据不打印**（后端返回数据快照，格式化由 UI 层做）、**只传值/可序列化结构**（便于 JSON-RPC 编码）、**请求-响应快照语义**（不做流式/迭代器）。
 
 本地与 headless 两种模式的差异，汇总成一张表就清楚了：
 
@@ -77,9 +77,9 @@ main.main
 | 服务端装配点 | `main.main` → `service.WireLocal` | `main.main` 注入的 `cmd.ServeHeadless` |
 | 客户端装配点 | 同一次 `WireLocal` | `godbg connect` → `service.WireRemote` |
 | 监听器 | `NewListenerPipe`（`net.Pipe`） | `net.Listen("tcp", listen)` |
-| 连接建立时机 | 进程启动时 | 客户端执行 `connect` 时 `rpc.Dial` |
+| 连接建立时机 | 进程启动时 | 客户端执行 `connect` 时 `rpc.DialJSONRPC` |
 | 命令发往哪里 | 同进程内的服务端协程 | 另一个进程的服务端 |
-| 编码 | gob | gob |
+| 编码 | JSON-RPC | JSON-RPC |
 
 ### 代码实现
 
@@ -108,7 +108,7 @@ func main() {
 			return err
 		}
 		fmt.Printf("godbg headless server listening on %s\n", ln.Addr())
-		rpc2.NewServer(dbg).Accept(ln)
+		rpc.Accept(rpc.NewServer(dbg), ln)
 		return nil
 	}
 
@@ -119,7 +119,7 @@ func main() {
 这段代码里有三个"注入点"，各自解决一个问题：
 
 - `cmd.Client = client`：把 `api.Client` 的具体实现交给 `cmd` 包。`cmd/client.go` 里只有一个包级变量 `var Client api.Client`，没有构造函数、没有单例，谁装配谁负责；
-- `cmd.ServeHeadless`：headless 的服务端要用 `rpc2.NewServer` 和 `net.Listen`，而铁律 4 禁止 `cmd/` import `pkg/service/rpc2` 与 `pkg/service/debugger`，所以 `cmd` 只声明一个函数变量，由 `main` 把实现填进去；
+- `cmd.ServeHeadless`：headless 的服务端要用 `rpc.NewServer`、`rpc.Accept` 和 `net.Listen`，而铁律 4 禁止 `cmd/` import `pkg/service/rpc` 与 `pkg/service/debugger`，所以 `cmd` 只声明一个函数变量，由 `main` 把实现填进去；
 - `debugger.New()`：先创建门面实例，再把它交给 RPC 服务端。门面是"后端"的入口，但创建时它还没有目标进程——目标进程是后续 `Launch` / `Attach` 才产生的。
 
 `WireLocal` 本身只有 10 行（`pkg/service/wire.go`）：
@@ -131,14 +131,14 @@ func WireLocal(dbg *debugger.Debugger) (api.Client, error) {
 		return nil, err
 	}
 
-	server := rpc2.NewServer(dbg)
-	go server.Accept(ln)
+	server := rpc.NewServer(dbg)
+	go rpc.Accept(server, ln)
 
-	return rpc2.NewClientFrom(rpc.NewClient(cli)), nil
+	return rpc.NewClientFrom(rpc.NewJSONClient(cli)), nil
 }
 ```
 
-它做的三件事，正好对应"一次装配"的三步：拿到一对已经连好的管道、在服务端协程里跑 `Accept`、用管道另一端创建 `rpc.Client` 并包装成实现了 41 个方法的 `rpc2.Client`。管道来自 `pkg/service/listenerpipe.go`：
+它做的三件事，正好对应"一次装配"的三步：拿到一对已经连好的管道、在服务端协程里跑 `Accept`、用管道另一端创建 JSON-RPC 客户端，并包装成实现了 41 个方法的 `rpc.Client`。管道来自 `pkg/service/listenerpipe.go`：
 
 ```go
 func NewListenerPipe() (net.Listener, net.Conn, error) {
@@ -154,7 +154,7 @@ func NewListenerPipe() (net.Listener, net.Conn, error) {
 
 `listenerPipe` 是一个"只有一条连接"的 `net.Listener`：`Accept` 从带缓冲的 channel 里取那唯一一条连接，取完就阻塞；`Addr()` 返回占位地址 `pipeAddr`（`Network()` 与 `String()` 都是 `"pipe"`）。这里不需要地址，因为客户端根本不用拨号——它拿到的 `cli` 就是管道的另一端。
 
-headless 分支的唯一区别是 `main.go` 里的那个闭包：`net.Listen` 拿到 TCP 监听器，`rpc2.NewServer(dbg).Accept(ln)` 阻塞地服务所有入连接。这一段值得留到 9.2.16 展开，本节只需要知道它复用了同一个 `dbg` 门面、同一套 `serverImpl` 方法与同一份消息对。
+headless 分支的唯一区别是 `main.go` 里的那个闭包：`net.Listen` 拿到 TCP 监听器，`rpc.Accept(rpc.NewServer(dbg), ln)` 阻塞地服务所有入连接。这一段值得留到 9.2.16 展开，本节只需要知道它复用了同一个 `dbg` 门面、同一套 `serverImpl` 方法与同一份消息对。
 
 #### 入口命令：先建目标，再开会话
 
@@ -203,7 +203,7 @@ godbg attach <pid>
   main.go:main.main
     \--> cmd.Execute()                         rootCmd.Execute()
           \--> attachCmd.RunE                  cmd/attach.go
-                \--> Client.Attach(pid)        rpc2.Client.Attach → Debugger.Attach（RPC）
+                \--> Client.Attach(pid)        rpc.Client.Attach → Debugger.Attach（RPC）
                       \--> debugger.Debugger.Attach
                             \--> target.AttachTargetProcess(pid) → proc.NewTarget(dbp)
           \--> attachCmd.PostRun → startDebugSession(cmd)
@@ -250,7 +250,7 @@ func startDebugSession(cmd *cobra.Command) {
 2. **批量回放**：带 `--init <file>` 时创建会话但走 `replay`，脚本执行完就退出，供脚本化调试与冒烟测试使用；
 3. **交互**：默认情况，`Start()` 里创建 `liner` 进入 REPL。
 
-`debug.Client = Client` 这一行也值得解释：`cmd` 与 `cmd/debug` 是两个包，命令实现里用的是 `debug.Client`（`cmd/debug/shell.go` 的包级变量），而装配发生在 `cmd` 包。两边都只认 `api.Client` 这个契约类型，所以注入是安全的；`cmd` 包也不需要知道具体实现是 `rpc2.Client`。
+`debug.Client = Client` 这一行也值得解释：`cmd` 与 `cmd/debug` 是两个包，命令实现里用的是 `debug.Client`（`cmd/debug/shell.go` 的包级变量），而装配发生在 `cmd` 包。两边都只认 `api.Client` 这个契约类型，所以注入是安全的；`cmd` 包也不需要知道具体实现是 `rpc.Client`。
 
 会话退出时要善后，善后动作注册在 `AtExit` 上，实现是 `debug.Cleanup`（`cmd/debug/exit.go`）：
 
@@ -450,14 +450,14 @@ godbg> break main.main
  ② DebugSession.execute: SetArgs(strings.Split(line," ")) + ExecuteC()
  ③ breakCmd.RunE: parseAddress("main.main") 失败 ⇒ spec = "main.main"
  ④ Client.CreateBreakpoint(spec, cond="", name="")        ← api.Client 契约
- ⑤ rpc2.Client: c.c.Call("Debugger.CreateBreakpoint",
+ ⑤ rpc.Client: c.c.Call("Debugger.CreateBreakpoint",
                          &CreateBreakpointArgs{...}, &reply)
- ⑥ net/rpc Client.Call → Go → send：gob 编码 Request{Seq,ServiceMethod} + Args
+ ⑥ net/rpc Client.Call → Go → send：JSON-RPC 编码 method/params/id + Args
       传输介质：net.Pipe()（本地） / TCP（--headless + connect）
- ⑦ rpc.Server.serveCodec：gob 解码 → 按 ServiceMethod 反射调用对应方法
+ ⑦ rpc.Server.serveCodec：JSON-RPC 解码 → 按 method 反射调用对应方法
  ⑧ serverImpl.CreateBreakpoint(args, reply) → debugger.Debugger.CreateBreakpoint
  ⑨ proc.Target.CreateBreakpointByLoc → target.AddBreakpoint：PTRACE_PEEKTEXT/POKETEXT(0xCC)
- ⑩ 回程：gob 编码 Reply{Bps} + Response{Seq, Error:""} → ④ 拿到 reply.Bps
+ ⑩ 回程：JSON-RPC 编码 result + id → ④ 拿到 reply.Bps
 ```
 
 **第 ③ 步：命令层把文本变成一次契约调用。** `break` 命令的 `RunE`（`cmd/debug/break.go`）先尝试按纯地址解析，`main.main` 不是一个地址，于是进入 locspec 分支：
@@ -490,7 +490,7 @@ for _, bp := range bps {
 
 注意这里没有"检查当前有没有目标进程"之类的判断，也没有任何格式化之外的后端职责——命令层拿到 `[]api.Breakpoint`，只负责打印。
 
-**第 ④⑤ 步：契约方法变成 RPC 消息。** `Client` 在命令层是接口，实际类型是 `rpc2.Client`，方法体就是一次 `Call`（`pkg/service/rpc2/client.go`）：
+**第 ④⑤ 步：契约方法变成 RPC 消息。** `Client` 在命令层是接口，实际类型是 `rpc.Client`，方法体就是一次 `Call`（`pkg/service/rpc/client.go`）：
 
 ```go
 func (c *Client) CreateBreakpoint(loc, cond, name string) ([]api.Breakpoint, error) {
@@ -500,7 +500,7 @@ func (c *Client) CreateBreakpoint(loc, cond, name string) ([]api.Breakpoint, err
 }
 ```
 
-`c.c` 是标准库的 `*rpc.Client`。注意这里没有再包一层 `call` 辅助方法：每个契约方法都直接调 `c.c.Call`，方法名字符串与消息对写在一起，读的时候不用来回跳。方法名 `"Debugger.CreateBreakpoint"` 中的 `Debugger` 就是服务端注册时用的名字（`RegisterName("Debugger", …)`），后半段是 Go 方法名。所有请求/响应结构体都定义在 `pkg/service/rpc2/server.go` 的前半部分，和契约方法一一对应：
+`c.c` 是标准库的 `*rpc.Client`。注意这里没有再包一层 `call` 辅助方法：每个契约方法都直接调 `c.c.Call`，方法名字符串与消息对写在一起，读的时候不用来回跳。方法名 `"Debugger.CreateBreakpoint"` 中的 `Debugger` 就是服务端注册时用的名字（`RegisterName("Debugger", …)`），后半段是 Go 方法名。所有请求/响应结构体都定义在 `pkg/service/rpc/server.go` 的前半部分，和契约方法一一对应：
 
 ```go
 // CreateBreakpointArgs/CreateBreakpointReply 对应
@@ -525,7 +525,7 @@ func (client *Client) Call(serviceMethod string, args any, reply any) error {
 }
 ```
 
-`Go` 分配一个递增的 `Seq`，把 `*Call{ServiceMethod, Args, Reply, Done}` 存进 `client.pending[seq]`，然后 `send` 用 gob 编码 `Request{Seq, ServiceMethod}` 和请求体，写到连接上；后台的 `input()` 协程不断读 `Response`，按 `Response.Seq` 从 `pending` 里找回对应的 `*Call`，gob 解码响应体到 `call.Reply`，最后 `call.Done <- call`。`Call` 因此是同步的：它只是在等自己的 `Done`。和早期实现不同，这里的编解码器是 gob 而不是 JSON，没有自研的方法表，也没有异步回调——服务端方法是被 `net/rpc` 反射调用的，不需要手工注册。
+`Go` 分配一个递增的序号，把 `*Call{ServiceMethod, Args, Reply, Done}` 存进 `client.pending[seq]`，然后由 JSON-RPC 编解码器把方法名、参数和序号写成 JSON 请求，写到连接上；后台的 `input()` 协程不断读 JSON 响应，按序号从 `pending` 里找回对应的 `*Call`，解码响应体到 `call.Reply`，最后 `call.Done <- call`。`Call` 因此是同步的：它只是在等自己的 `Done`。编解码走标准库 `net/rpc/jsonrpc`，没有自研的方法表，也没有异步回调——服务端方法是被 `net/rpc` 反射调用的，不需要手工注册。为什么不用 Gob，见 9.1.3。
 
 **第 ⑦⑧ 步：服务端解码并调用。** 服务端对象是 `serverImpl`，它只包一个门面指针；`NewServer` 把它注册成 `Debugger` 服务：
 
@@ -600,7 +600,7 @@ for _, addr := range addrs {
 
 最后一层是目标层写断点指令（`pkg/target/breakpoint.go`）：`PTRACE_PEEKTEXT` 读出断点处的原始首字节存进 `Orig`，`PTRACE_POKETEXT` 把它替换成 `0xCC`（`int3`），同时在 `Breakpoints[addr]` 与 `BreakpointsByID[id]` 两张索引里登记。到这里，内核里的 tracee 内存被真的改掉了——**这是本次调用链上唯一一处改动 tracee 的操作**，前面所有环节都只是搬运。
 
-**第 ⑩ 步：回程。** `serverImpl` 把 `[]api.Breakpoint` 填进 `reply`，`net/rpc` 用 gob 编码 `Response{Seq, Error:""}` 与响应体写回连接；客户端 `input()` 协程按 `Seq` 找到 `*Call`、解码到 `reply`、唤醒 `Call`；`rpc2.Client.CreateBreakpoint` 返回 `reply.Bps`；`breakCmd.RunE` 逐条打印 `breakpoint 1 added at 0x… (main.go:12)`。一次完整的往返到此结束，会话循环回到 `liner.Prompt`。
+**第 ⑩ 步：回程。** `serverImpl` 把 `[]api.Breakpoint` 填进 `reply`，JSON-RPC 编解码器把响应与序号写回连接；客户端 `input()` 协程按序号找到 `*Call`、解码到 `reply`、唤醒 `Call`；`rpc.Client.CreateBreakpoint` 返回 `reply.Bps`；`breakCmd.RunE` 逐条打印 `breakpoint 1 added at 0x… (main.go:12)`。一次完整的往返到此结束，会话循环回到 `liner.Prompt`。
 
 **错误路径同样要过一遍 RPC，而且会丢掉错误身份。** 假设某个流程对没有物理断点的地址调用 `Client.RestoreInstruction(addr)`（`step` 越过断点时就会这么做）：服务端 `target.DebuggedProcess.RestoreInstruction` 找不到地址对应的断点，返回 `api.ErrBreakpointNotExisted`；`net/rpc` 跨进程只能传字符串，于是客户端收到的是一个 `rpc.ServerError("breakpoint not existed")`——内容对、类型错，`err == api.ErrBreakpointNotExisted` 直接不成立，`cmd/debug/step.go` 里那句
 
@@ -610,7 +610,7 @@ if err := Client.RestoreInstruction(addr); err != nil {
 		// PC-1 处不是断点，直接单步
 ```
 
-的分支就永远走不到。解决办法是客户端按消息还原哨兵（`pkg/service/rpc2/client.go`）：
+的分支就永远走不到。解决办法是客户端按消息还原哨兵（`pkg/service/rpc/client.go`）：
 
 ```go
 // translateErr 将服务端错误还原为契约哨兵错误。
@@ -665,11 +665,10 @@ for _, fn := range fns {
 
 把 godbgv2 与 delve 对照，能更清楚地划定本节的边界。以下能力在 godbgv2 里**不存在**，读代码时不要去找：
 
-- **没有 JSON-RPC**。传输层就是标准库 `net/rpc` 的默认 gob 编码，没有 JSON 编解码、没有自研的请求/响应封装，也没有手写的方法分派表；服务端方法是 `net/rpc` 反射调用的。
 - **没有 `cmd/dlv` 那样的 `cmds` 包**。delve 用 `DebugCommands` + `callContext` + `cmdfunc` 自己管理会话内命令，理由是 cobra 的 `Run(fset, args)` 签名表达不了命令对 client、frame 的依赖。godbgv2 反过来：仍然用 cobra 管理调试命令，依赖通过包级 `Client` 注入（`cmd/debug/shell.go` 的 `var Client api.Client`），代价是要自己处理 flag 复位这类问题（见 `resetFlags`）。两条路线各有取舍，但不要用前者的模型去套后者的代码。
 - **没有 `TargetGroup`**。`debugger.Debugger` 只有一个 `t *proc.Target` 字段，一次会话只对应一个目标进程；不支持多进程/多目标切换。
 - **没有流式状态 channel**。`Continue()`、`StepOut()` 都是"阻塞到停止再返回快照"，没有把停止事件、输出、断点命中推给前端的通道，也没有异步回调。
-- **没有多客户端**。代码里没有 `--accept-multiclient` 之类的开关，没有客户端注册表，也没有会话隔离。`net/rpc` 的 `Server.Accept` 确实会为每个入连接起一个协程服务，但所有连接共享同一个 `debugger.Debugger`，因此不能当作"多人联合调试"特性来用。
+- **没有多客户端**。代码里没有 `--accept-multiclient` 之类的开关，没有客户端注册表，也没有会话隔离。`rpc.Accept` 确实会为每个入连接起一个协程服务，但所有连接共享同一个 `debugger.Debugger`，因此不能当作多人联合调试特性来用。
 - **没有 DAP**。没有 `godbg dap`，也没有任何 DAP 编解码；VSCode 集成不在这一版的范围内。
 
 除此之外，还有一些"小一号"的边界，写在这里免得读者试了半天找不到：`core` 命令是桩（`cmd/core.go` 直接返回错误）；没有 `--allow-non-terminal-interactive`、`--redirect` 这类 dlv 选项；没有 `restart` 命令（目标层保留了 `Command`/`Args` 字段，只是命令层还没实现）；补全器只补命令名与别名，不补函数名、变量名（第5.4节讨论的补全能力只落地了一部分）；命令历史只存在内存里、不落盘；命令参数按空格切分，不支持引号。
@@ -680,6 +679,6 @@ for _, fn := range fns {
 
 1. **装配在 `main`，会话在 `cmd`。** `main.main` 用 `debugger.New()` + `service.WireLocal(dbg)` 建好进程内 RPC，把 `api.Client` 注入 `cmd.Client`；四个命令在 `RunE` 里建立目标进程（或远程连接），在 `PostRun` 里统一汇入 `cmd/session.go` 的 `startDebugSession`。
 2. **会话本身只是一个循环加一棵命令树。** `DebugSession.Start` 分流出 `--init` 批量回放与交互 REPL（后者才创建 `liner`，以避免 `SIGTTOU`），每行输入经 `SetArgs` + `ExecuteC` 分发到具体命令的 `RunE`，`resetFlags` 负责让 pflag 回到默认状态；`exit` → `Stop` → 退出栈 → `debug.Cleanup` 是正常的收尾路径，而 Ctrl+C/Ctrl+D 目前会 panic，属于待修的已知问题。
-3. **每条命令都是一次完整 RPC 往返。** `break main.main` 依次经过 locspec 解析、`Client.CreateBreakpoint`、`rpc.Client.Call`、gob 编解码、`serverImpl`、`debugger` 门面、`proc.Target`、`target` 的 `PTRACE_POKETEXT`，再把 `[]api.Breakpoint` 原路带回；本地模式与 headless 模式的差别只在传输介质，协议、消息对、服务端方法完全共用。
+3. **每条命令都是一次完整 RPC 往返。** `break main.main` 依次经过 locspec 解析、`Client.CreateBreakpoint`、`rpc.Client.Call`、JSON-RPC 编解码、`serverImpl`、`debugger` 门面、`proc.Target`、`target` 的 `PTRACE_POKETEXT`，再把 `[]api.Breakpoint` 原路带回；本地模式与 headless 模式的差别只在传输介质，协议、消息对、服务端方法完全共用。
 
 理解了这条主线和它的边界，再去看 9.2.11 起的各个命令实现，就会发现它们都只是在"命令层的一次调用"与"目标层的一次 ptrace"之间填充中间层——而会话循环、装配方式、RPC 往返这三件事，本节已经讲完了。
