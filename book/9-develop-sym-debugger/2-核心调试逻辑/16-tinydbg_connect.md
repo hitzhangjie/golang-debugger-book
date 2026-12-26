@@ -35,24 +35,26 @@ godbg 只有一套前端代码（`cmd/`）和一套后端代码（`pkg/service/d
 |---|---|---|---|
 | 本地（默认） | `service.WireLocal(dbg)`（`wire.go:15`） | `net.Pipe` + `listenerPipe` | 同一进程 |
 | headless 服务端 | `cmd.ServeHeadless`（`main.go:43`） | `net.Listen("tcp", ...)` | 同一进程，但对外服务 |
-| 远程客户端 | `service.WireRemote(addr)`（`wire.go:28`） | `rpc.Dial("tcp", addr)` | 另一个进程 |
+| 远程客户端 | `service.WireRemote(addr)`（`wire.go:28`） | `rpc.DialJSONRPC("tcp", addr)` | 另一个进程 |
 
-三者共用同一套 `rpc2.Server` / `rpc2.Client`、同一个服务名、同一批消息结构，**本地与远程的差别只有底层那个 `net.Conn`**——这是本节最该记住的一句话。本地模式看起来绕：同一个进程里为什么不直接调 `*debugger.Debugger`？因为 `rpc2.Server` 只认 `net.Conn`，`rpc.Server.Accept` 只认 `net.Listener`。`listenerpipe.go` 用一个 `net.Pipe()`（返回两条内存直接对接的 `net.Conn`）加一个容量为 1 的 channel 造出"监听器+连接"这对东西，让本地模式原样复用远程模式的代码；也正因容量为 1，本地只能连接一次，正好对应"一进程一客户端"。
+三者共用同一套 JSON-RPC 服务端 / 客户端、同一个服务名、同一批消息结构，**本地与远程的差别只有底层那个 `net.Conn`**——这是本节最该记住的一句话。本地模式看起来绕：同一个进程里为什么不直接调 `*debugger.Debugger`？因为 RPC 服务端只认 `net.Conn`，accept 循环只认 `net.Listener`。`listenerpipe.go` 用一个 `net.Pipe()`（返回两条内存直接对接的 `net.Conn`）加一个容量为 1 的 channel 造出"监听器+连接"这对东西，让本地模式原样复用远程模式的代码；也正因容量为 1，本地只能连接一次，正好对应"一进程一客户端"。
 
 #### 本地链路与远程链路的对照
 
 ```text
-本地: cmd/debug ─► api.Client ─► rpc2.Client ─► net.Pipe ⇄ listenerPipe ─► rpc2.Server ─► debugger.Debugger
-远程: 进程B(connect) ─► api.Client ─► rpc2.Client ─► tcp conn ─► 进程A(headless) 的 rpc2.Server ─► 同一个 debugger.Debugger
+本地: cmd/debug ─► api.Client ─► rpc.Client ─► net.Pipe ⇄ listenerPipe ─► rpc.Server ─► debugger.Debugger
+远程: 进程B(connect) ─► api.Client ─► rpc.Client ─► tcp conn ─► 进程A(headless) 的 rpc.Server ─► 同一个 debugger.Debugger
 ```
 
-#### net/rpc 的几条约定
+#### JSON-RPC 的几条约定
 
-1. 方法签名必须是 `func (t *T) Method(args *Args, reply *Reply) error`：两个参数都是指针、都必须是导出结构体（gob 只编解码导出字段），返回值只有 error；
+1. 方法签名必须是 `func (t *T) Method(args *Args, reply *Reply) error`：两个参数都是指针、都必须是导出结构体（JSON 只编解码导出字段），返回值只有 error；
 2. 注册名决定调用名：`RegisterName("Debugger", ...)` 加方法 `Continue`，客户端写的就是字符串 `"Debugger.Continue"`；
-3. 编解码是 gob，不是文本协议：请求头（`ServiceMethod`、`Seq`）与请求体各 gob 编码一次，响应同理。
+3. 编解码是 JSON-RPC：请求写成 JSON 对象，包含方法名、参数和序号，响应同理。
 
-由此推出第 4 条不太直观的约定：**net/rpc 回传 error 时只带消息、不带类型**。服务端把 `err.Error()` 那串字符串塞进响应，客户端拿到的是 `rpc.ServerError`（`type ServerError string`）。而 `cmd/debug/step.go:47` 与 `continue.go:64` 是拿 `err == api.ErrBreakpointNotExisted` 判等的，不处理的话这个判等跨 RPC 之后永远为 false——step/continue 会把"PC-1 处不是断点"这种正常情况当成调试器内部错误。这就是 `rpc2/client.go:238` 里 `translateErr` 存在的理由：
+`net/rpc` 默认使用 Gob 编码。Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；它也不像 JSON 或 Protocol Buffers 那样普遍。如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适。JSON-RPC 与语言无关，并且与架构图中的 json-rpc over network 对齐。本地调试同样走 JSON-RPC over `net.Pipe`。
+
+由此推出第 4 条不太直观的约定：**net/rpc 回传 error 时只带消息、不带类型**。服务端把 `err.Error()` 那串字符串塞进响应，客户端拿到的是 `rpc.ServerError`（`type ServerError string`）。而 `cmd/debug/step.go:47` 与 `continue.go:64` 是拿 `err == api.ErrBreakpointNotExisted` 判等的，不处理的话这个判等跨 RPC 之后永远为 false——step/continue 会把"PC-1 处不是断点"这种正常情况当成调试器内部错误。这就是 `rpc/client.go` 里 `translateErr` 存在的理由：
 
 ```go
 func translateErr(err error) error {
@@ -67,7 +69,7 @@ func translateErr(err error) error {
 
 #### 为什么本地也要绕一圈 RPC
 
-`docs/ARCH-RULES.md` 的铁律 1–4 就是为这一节写的：后端只搬数据不打印、只传可序列化结构、快照语义、`cmd/` 只依赖 `pkg/service/api`。这些约束把前后端彻底解耦，代价是本地多一次 gob 编解码和一次内存拷贝。第 9.2.16 节要把调试器切到 headless 架构，兑现方式就是"本地模式也走进程内 RPC"：切换时 `cmd/` 一行都不用改，只换 `api.Client` 的具体实现。
+`docs/ARCH-RULES.md` 的铁律 1–4 就是为这一节写的：后端只搬数据不打印、只传可序列化结构、快照语义、`cmd/` 只依赖 `pkg/service/api`。这些约束把前后端彻底解耦，代价是本地多一次 JSON-RPC 编解码和一次内存拷贝。第 9.2.16 节要把调试器切到 headless 架构，兑现方式就是"本地模式也走进程内 RPC"：切换时 `cmd/` 一行都不用改，只换 `api.Client` 的具体实现。
 
 > 实现说明：本节上一版以 tinydbg（delve 分支）为参考实现，那套 connect 链路与本节描述的 godbgv2 装配并非同一套；本节按 godbgv2 现状重写，凡与代码不符处一律以代码为准。
 
@@ -84,12 +86,12 @@ func translateErr(err error) error {
 			return err
 		}
 		fmt.Printf("godbg headless server listening on %s\n", ln.Addr())
-		rpc2.NewServer(dbg).Accept(ln)
+		rpc.Accept(rpc.NewServer(dbg), ln)
 		return nil
 	}
 ```
 
-这里的 `dbg` 就是 `main` 开头 `debugger.New()` 建的那个实例：**headless 并不新建后端，它把本进程已有的 Debugger 暴露到网络上**，这一点直接决定了后文的"多客户端共享单例"。另外 `Accept(ln)` 是阻塞调用，headless 进程就停在这一行。
+这里的 `dbg` 就是 `main` 开头 `debugger.New()` 建的那个实例：**headless 并不新建后端，它把本进程已有的 Debugger 暴露到网络上**，这一点直接决定了后文的"多客户端共享单例"。另外 `rpc.Accept` 是阻塞调用，headless 进程就停在这一行。
 
 #### 2. 触发点：startDebugSession
 
@@ -108,21 +110,21 @@ func WireLocal(dbg *debugger.Debugger) (api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := rpc2.NewServer(dbg)
-	go server.Accept(ln)
-	return rpc2.NewClientFrom(rpc.NewClient(cli)), nil
+	server := rpc.NewServer(dbg)
+	go rpc.Accept(server, ln)
+	return rpc.NewClientFrom(rpc.NewJSONClient(cli)), nil
 }
 
 func WireRemote(addr string) (api.Client, error) {
-	cli, err := rpc.Dial("tcp", addr)
+	cli, err := rpc.DialJSONRPC("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return rpc2.NewClientFrom(cli), nil
+	return rpc.NewClientFrom(cli), nil
 }
 ```
 
-两个函数的返回值都是 `api.Client`，调用方拿到的类型完全一样，区别只在中间那层：本地 `net.Pipe`，远程 `tcp`。`WireLocal` 里 `go server.Accept(ln)` 必须开 goroutine，否则 `Accept` 会把 `main` 堵死；`WireRemote` 不需要 goroutine，因为它没有本地服务端。
+两个函数的返回值都是 `api.Client`，调用方拿到的类型完全一样，区别只在中间那层：本地 `net.Pipe`，远程 `tcp`。`WireLocal` 里 `go rpc.Accept(server, ln)` 必须开 goroutine，否则 `Accept` 会把 `main` 堵死；`WireRemote` 不需要 goroutine，因为它没有本地服务端。
 
 #### 4. 服务端：RegisterName 与 Accept
 
@@ -136,13 +138,13 @@ func NewServer(dbg *debugger.Debugger) *rpc.Server {
 }
 ```
 
-`serverImpl` 的每个方法都是一层薄壳（`rpc2/server.go:323-623`）：例如 `RestoreInstruction` 就是一行 `return s.dbg.RestoreInstruction(args.Addr)`。消息对在同一个文件里成组声明：`ContinueArgs struct{}` 与 `ContinueReply struct{ Stop *api.StopInfo }`、`ReadRegsArgs struct{ Tid int }` 与 `ReadRegsReply struct{ Regs *api.Registers }`——`api.Client` 的多参数多返回值，到这里被摊平成"一个 Args 加一个 Reply"。
+`serverImpl` 的每个方法都是一层薄壳（`rpc/server.go`）：例如 `RestoreInstruction` 就是一行 `return s.dbg.RestoreInstruction(args.Addr)`。消息对在同一个文件里成组声明：`ContinueArgs struct{}` 与 `ContinueReply struct{ Stop *api.StopInfo }`、`ReadRegsArgs struct{ Tid int }` 与 `ReadRegsReply struct{ Regs *api.Registers }`——`api.Client` 的多参数多返回值，到这里被摊平成"一个 Args 加一个 Reply"。
 
-`rpc.Server.Accept(ln)` 每接受一个连接就 `go ServeConn(conn)`，所以**连接可以有很多条**；但所有连接共用注册时那一个 `serverImpl`，也就共用同一个 `dbg`。这就是"没有多客户端语义"的根因。
+`rpc.Accept(server, ln)` 每接受一个连接就以 JSON-RPC 调用 `ServeConn`，所以**连接可以有很多条**；但所有连接共用注册时那一个 `serverImpl`，也就共用同一个 `dbg`。这就是"没有多客户端语义"的根因。
 
 #### 5. 客户端：Dial、Call 与 connect 命令
 
-`rpc2.Client` 只是 `*rpc.Client` 的包装（`client.go:13-28`），`NewClientFrom` 就是 `&Client{c: c}`；每个契约方法对应一次 `Call`：
+`rpc.Client` 只是标准库 `*rpc.Client` 的包装（`client.go`），`NewClientFrom` 就是 `&Client{c: c}`；每个契约方法对应一次 `Call`：
 
 ```go
 func (c *Client) Continue() (*api.StopInfo, error) {
@@ -152,7 +154,7 @@ func (c *Client) Continue() (*api.StopInfo, error) {
 }
 ```
 
-`Call` 是同步阻塞的：gob 编码请求、写连接、等响应、解码到 `reply`，服务端处理完才返回。所以 `continue` 看起来"卡住"，不是前端在算，而是在等远端的下一次停止事件。还有一点：`rpc.Dial` 里没有协议握手，它只是 `net.Dial("tcp", addr)` 再包一层 `NewClient`，所以 `connected to ...` 只证明 TCP 通了，不证明对面是 RPC 服务端；地址写错或端口没人监听则在 dial 阶段就失败。
+`Call` 是同步阻塞的：JSON-RPC 编码请求、写连接、等响应、解码到 `reply`，服务端处理完才返回。所以 `continue` 看起来"卡住"，不是前端在算，而是在等远端的下一次停止事件。还有一点：`rpc.DialJSONRPC` 里没有协议握手，它只是 `net.Dial("tcp", addr)` 再包一层 JSON-RPC 客户端，所以 `connected to ...` 只证明 TCP 通了，不证明对面是 RPC 服务端；地址写错或端口没人监听则在 dial 阶段就失败。
 
 `cmd/connect.go:11-31` 是客户端侧的全部代码（节选，删去 `Long` 与 import/init）：
 
@@ -233,17 +235,17 @@ Error: usage: connect <addr>
 
 本节讲了两件事：connect 是客户端，headless 是服务端模式，二者之间是一条 `net.Conn`。
 
-- **装配位置决定形态**：本地是 `WireLocal` 用 `net.Pipe` + `listenerPipe` 造出进程内链路，headless 是 `net.Listen("tcp", ...)` 造出真实链路，connect 是 `rpc.Dial("tcp", addr)` 接上去；三者之上跑的是同一套 `rpc2.Server`/`rpc2.Client`，所以"本地/远程"不是两套代码，而是同一套代码的两种装配；
-- **RPC 细节**：`rpc.NewServer()` + `RegisterName("Debugger", &serverImpl{})` 决定方法名，`Accept`/`ServeConn` 负责分发，gob 负责编解码；服务端 error 只有消息能过网，`translateErr` 把 `api.ErrBreakpointNotExisted` 还原成哨兵，契约里的 `==` 判等才成立；
+- **装配位置决定形态**：本地是 `WireLocal` 用 `net.Pipe` + `listenerPipe` 造出进程内链路，headless 是 `net.Listen("tcp", ...)` 造出真实链路，connect 是 `rpc.DialJSONRPC("tcp", addr)` 接上去；三者之上跑的是同一套 JSON-RPC 服务端/客户端，所以"本地/远程"不是两套代码，而是同一套代码的两种装配；
+- **RPC 细节**：`rpc.NewServer()` + `RegisterName("Debugger", &serverImpl{})` 决定方法名，`Accept`/`ServeConn` 负责分发，JSON-RPC 负责编解码；服务端 error 只有消息能过网，`translateErr` 把 `api.ErrBreakpointNotExisted` 还原成哨兵，契约里的 `==` 判等才成立；
 - **headless 不是命令**：它只是根命令的持久 flag，由 `exec`/`attach`/`debug` 的 `PostRun` 触发，因此必须先有 target。
 
 能力边界（当前实现明确不做的部分）：
 
 | 边界 | 具体表现 |
 |---|---|
-| 只支持 TCP | 服务端 `net.Listen("tcp", ...)`、客户端 `rpc.Dial("tcp", addr)`；`unix:` 前缀会被当成非法 TCP 地址 |
+| 只支持 TCP | 服务端 `net.Listen("tcp", ...)`、客户端 `rpc.DialJSONRPC("tcp", addr)`；`unix:` 前缀会被当成非法 TCP 地址 |
 | 无多客户端语义 | `Accept` 能为多条连接各开一个 `ServeConn`，但全部共享同一个 `debugger.Debugger` 单例，没有 `--accept-multiclient`，一条连接上的 `ClearAll`/`Kill` 会直接影响其他连接 |
 | 不能远程 launch/attach | 协议层有 `Debugger.Launch`/`Debugger.Attach`，但 connect 的会话只挂载 `cmd/debug` 的交互命令，没有把它们暴露成前端命令；target 只能在服务端进程启动时建立 |
-| 无 DAP | 只有本节描述的这套自研 RPC，DAP 在 9.2.00 的 ps 段已声明为范围决策 |
+| 无 DAP | 只有本节描述的这套 JSON-RPC，DAP 在 9.2.00 的 ps 段已声明为范围决策 |
 
 后续若要做多客户端，要解决的不是"能不能接多条连接"（`Accept` 本来就支持），而是"一条连接上的调试动作如何不干扰另一条"——会话隔离、状态所有权，以及谁来收尾被调试进程。
