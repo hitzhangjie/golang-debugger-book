@@ -7,15 +7,15 @@
 - UI层为用户提供调试相关的界面交互逻辑；
 - Service层完成与调试器后端实现的通信，完成对被调试进程的各种控制；
 
-前端、后端的Service层设计统一在《Service层设计》小节进行描述。本节来介绍下前端UI层的详细设计，以及相关的技术点。
+Service层的设计统一在《Service层设计》一节描述，本节只讨论UI层。本节及后面各节的配套实现是 godbgv2。
 
 ### 图形化调试界面
 
 对于图形化的调试界面，包括：
 
 - 将终端从文本模式调整为图形模式，以可视化的方式进行调试，这类支持库包括 ncurses 等；
-- 使用图形库设计实现的图形化调试界面，如 gdlv 基于 nuklear图形库实现；
-- 在IDE中实现调试插件，如VSCode中自带的或者第三方的调试插件，使用JS或者TS实现调试界面；
+- 使用图形库设计实现的图形化调试界面，如 gdlv 基于 nuklear 图形库实现；
+- 在 IDE 中实现调试插件，如 VSCode 中自带的或者第三方的调试插件，使用 JS 或者 TS 实现调试界面；
 
 图形化调试界面的内容不在我们的详细讨论范围内，我们只是罗列下，这是一个可以扩展的方向。
 
@@ -47,121 +47,82 @@
 
 ### 调试命令支持
 
-go符号级调试器的功能性需求，大家联想下常见调试器的使用经历，这个是比较直观的：
+go符号级调试器的功能性需求，大家联想下常见调试器的使用经历，这个是比较直观的。UI 层设计上，启动调试有多种操作，进入调试会话后还有各类调试命令。
 
 #### 启动调试支持多种调试对象类型
 
-| 命令                   | 描述                                                                  |
-| ---------------------- | --------------------------------------------------------------------- |
-| godbg attach           | 调试一个正在运行中的process                                           |
-| godbg exec             | 启动并调试指定的go executable                                         |
-| godbg test             | 调试当前go package中的测试函数                                        |
-| godbg debug            | 调试当前go main module                                                |
-| godbg debug --headless | 类似gdbserver的headless模式                                           |
-| godbg dap              | 启动一个headless模式的服务，接收DAP协议请求，以方便与VSCode等进行集成 |
-| godbg core             | 启动并调试指定的coredump                                              |
-| godbg tracepoint       | 支持tracepoint能方便观察程序执行命中的函数                            |
+| 命令          | 描述                          |
+| ------------- | ----------------------------- |
+| godbg attach  | 调试一个正在运行中的process   |
+| godbg exec    | 启动并调试指定的go executable |
+| godbg debug   | 调试当前go main module        |
+| godbg core    | 启动并调试指定的coredump      |
+| godbg connect | 连接远程调试服务端            |
+| godbg version | 打印版本信息                  |
+
+`exec`、`attach`、`debug` 支持 `--headless` 选项，以调试服务端的方式运行，再由 `godbg connect` 连接后进入调试会话。
 
 #### 调试会话支持多种调试命令
 
-**1 Running the program**
+进入调试会话后，准备支持下面几类调试命令。每个分类下只列出几个代表性命令，完整命令清单见《核心调试命令》（9.2.00）。
 
-| 命令             | 别名 | 描述                                                                                                      |
-| ---------------- | ---- | :-------------------------------------------------------------------------------------------------------- |
-| call             | -    | Resumes process, injecting a function call (EXPERIMENTAL!!!)                                              |
-| continue         | c    | Run until breakpoint or program termination.                                                              |
-| next             | n    | Step over to next source line.                                                                            |
-| rebuild          | -    | Rebuild the target executable and restarts it. It does not work if the executable was not built by delve. |
-| restart          | r    | Restart process.                                                                                          |
-| step             | s    | Single step through program.                                                                              |
-| step-instruction | si   | Single step a single cpu instruction.                                                                     |
-| stepout          | so   | Step out of the current function.                                                                         |
-| rr相关           |      | rr相关的命令，如rnext, rstep...                                                                           |
+**1 运行程序**
 
-**2 Manipulating breakpoints**
+| 命令     | 别名 | 描述                   |
+| -------- | ---- | ---------------------- |
+| continue | c    | 运行到下一个断点处     |
+| next     | n    | 单步执行，跳过函数调用 |
+| step     | s    | 执行一条指令           |
+| stepout  | so   | 执行到当前函数返回     |
+| ...      |      |                        |
 
-| 命令        | 别名 | 描述                                         |
-| ----------- | ---- | -------------------------------------------- |
-| break       | b    | Sets a breakpoint.                           |
-| breakpoints | bp   | Print out info for active breakpoints.       |
-| clear       |      | Deletes breakpoint.                          |
-| clearall    |      | Deletes multiple breakpoints.                |
-| condition   | cond | Set breakpoint condition.                    |
-| on          |      | Executes a command when a breakpoint is hit. |
-| toggle      |      | Toggles on or off a breakpoint.              |
-| trace       | t    | Set tracepoint.                              |
+**2 操作断点**
 
-**3 Viewing program variables and memory**
+| 命令        | 别名 | 描述                   |
+| ----------- | ---- | ---------------------- |
+| break       | b    | 添加断点               |
+| breakpoints | bp   | 列出全部断点           |
+| clear       |      | 移除指定编号的断点     |
+| condition   | cond | 设置或清除断点激活条件 |
+| ...         |      |                        |
 
-| 命令       | 别名 | 描述                                     |
-| ---------- | ---- | ---------------------------------------- |
-| args       |      | Print function arguments.                |
-| display    |      | Disassembler.                            |
-| examinemem | x    | Examine raw memory at the given address. |
-| locals     |      | Print local variables.                   |
-| print      | p    | Evaluate an expression.                  |
-| regs       |      | Print contents of CPU registers.         |
-| set        |      | Changes the value of a variable.         |
-| vars       |      | Print package variables.                 |
-| whatis     |      | Prints type of an expression.            |
+**3 查看程序变量和内存**
 
-**4 Listing and switching between threads and goroutines**
+| 命令  | 别名 | 描述           |
+| ----- | ---- | -------------- |
+| print | p    | 求值并打印变量 |
+| pmem  |      | 查看内存数据   |
+| pregs |      | 查看寄存器数据 |
+| set   |      | 修改变量值     |
+| ...   |      |                |
 
-| 命令       | 别名 | 描述                                    |
-| ---------- | ---- | --------------------------------------- |
-| goroutine  | gr   | Shows or changes current goroutine      |
-| goroutines | grs  | List program goroutines.                |
-| thread     | tr   | Switch to the specified thread.         |
-| threads    |      | Print out info for every traced thread. |
+**4 列出并切换线程和 goroutine**
 
-**5 Viewing the call stack and selecting frames**
+| 命令       | 别名 | 描述                     |
+| ---------- | ---- | ------------------------ |
+| goroutine  | gr   | 显示或切换 goroutine     |
+| goroutines | grs  | 列出全部 goroutine       |
+| thread     | tr   | 切换调试上下文到指定线程 |
+| threads    |      | 列出全部线程             |
+| ...        |      |                          |
 
-| 命令     | 别名 | 描述                                                            |
-| -------- | ---- | --------------------------------------------------------------- |
-| deferred |      | Executes command in the context of a deferred call.             |
-| down     |      | Move the current frame down.                                    |
-| frame    |      | Set the current frame, or execute command on a different frame. |
-| stack    | bt   | Print stack trace.                                              |
-| up       |      | Move the current frame up.                                      |
+**5 查看调用栈并选择栈帧**
 
-**6 Other commands**
+| 命令      | 别名 | 描述                 |
+| --------- | ---- | -------------------- |
+| backtrace | bt   | 打印当前线程的调用栈 |
+| frame     |      | 切换当前栈帧         |
+| ...       |      |                      |
 
-| 命令        | 别名     | 描述                                                   |
-| ----------- | -------- | ------------------------------------------------------ |
-| config      |          | Changes configuration parameters.                      |
-| disassemble | disass   | Disassembler.                                          |
-| dump        |          | Creates a core dump from the current process state     |
-| edit        | ed       | Open where you are in `$DELVE_EDITOR` or `$EDITOR` |
-| exit        | quit / q | Exit the debugger.                                     |
-| funcs       |          | Print list of functions.                               |
-| help        | h        | Prints the help message.                               |
-| libraries   |          | List loaded dynamic libraries                          |
-| list        | ls / l   | Show source code.                                      |
-| source      |          | Executes a file containing a list of delve commands    |
-| sources     |          | Print list of source files.                            |
-| types       |          | Print list of types.                                   |
-| ptype       |          | Print type info of specific datatype.                  |
+**6 其他命令**
 
-使用过Go调试器 `go-delve/delve` 的读者，对上述列出的调试命令应该不陌生，我们基本上是罗列了 `go-delve/delve` 中支持的调试命令，额外增加了一个受gdb启发的 `ptype` 打印类型详情的命令。
-
-> dlv支持 `whatis <expr>` 来查看expr对应的类型信息，但是如果我们定义了一个类型、类型上定义了一些成员、方法，whatis只能输出类型名，而不能输出成员、方法，这个很不方便。
->
-> 而gdb `ptype` 就支持，下面是个gdb的示例，我们将在后面的实现阶段，实现和 gdb ptype 一样的效果。
->
-> ```bash
-> (gdb) ptype student1
-> type = class Student {
->   private:
->     std::__cxx11::string name;
->     int age;
->
->   public:
->     Student(std::__cxx11::string, int);
->     std::__cxx11::string String(void) const;
-> }
-> ```
-
-写这本书的初衷是为了解释如何开发一款符号级调试器，而非为了写而写，更不是为了超越dlv。考虑到调试功能完整度、相关知识的覆盖度、工程的复杂度、个人时间有限等诸多因素，我们将fork go-delve/delve实现，并进行适当的裁剪，保留核心设计、删减与linux/amd64无关架构扩展代码、删减dap实现、删减对接不同调试器backend gdb、lldb、rr的扩展，这些代码中被移除但是又有必要介绍的内容，将其迁移至扩展阅读部分介绍。
+| 命令   | 别名   | 描述               |
+| ------ | ------ | ------------------ |
+| list   | ls / l | 显示位置附近的源码 |
+| disass | dis    | 反汇编机器指令     |
+| help   | h      | 打印帮助信息       |
+| exit   |        | 结束调试会话       |
+| ...    |        |                    |
 
 ### 调试命令管理
 
@@ -169,9 +130,7 @@ go符号级调试器的功能性需求，大家联想下常见调试器的使用
 
 这些要支持的调试命令，根据使用的阶段可以分成两类。一类属于如何发起调试，一类属于在调试会话中如何读写、控制被调试进程状态。这样的话，我们在进行命令管理的时候就要注意区分为两组不同的命令。
 
-#### 方式1：统一由cobra管理
-
-在进行指令级调试器设计实现时，我们采用cobra命令行框架来组织命令。首先我们注册了两个发起调试的命令：`godbg exec`和 `godbg attach`。
+在进行指令级调试器设计实现时，我们采用 cobra 命令行框架来组织命令。启动调试的命令、调试会话中的调试命令，这些命令我们都是用 cobra 来管理的，只不过分了两级来管理，这种设计方式更优雅简单。
 
 ```go
 rootCmd.AddCommand(execCmd)
@@ -181,29 +140,23 @@ rootCmd.AddCommand(attachCmd)
 当调试器正常attach到被调试进程后，我们会紧接着启动一个调试会话DebugSession，其实这个DebugSession内部能运行的所有调试命令，也是由cobra命令行框架管理的，每个调试会话内部都有一个 `root *cobra.Command`，我们在这个root上注册了一系列调试命令。
 
 ```go
-// DebugSession 调试会话
-type DebugSession struct {
-	root   *cobra.Command
-    ...
-}
-
 debugRootCmd.AddCommand(breakCmd)
 debugRootCmd.AddCommand(clearCmd)
 ...
-debugrootCmd.AddCommand(nextCmd)
+debugRootCmd.AddCommand(nextCmd)
 ```
 
-启动调试的命令、调试会话中的调试命令，这些命令我们都是用cobra来管理的，只不过分了两级来管理，这种设计方式更优雅简单。
+#### 命令分组
 
-#### 方式2：cobra+自定义管理逻辑
+调试会话中的命令数量较多，为了方便查看帮助信息，这些命令按功能进行了分组。用户输入 `help` 时，命令会按照所属分组汇总显示：
 
-是接下来我们要换一种实现思路，启动调试的命令attach、exec等还是采用cobra管理，调试会话中的调试命令将用自己编写的命令组织逻辑来管理。为什么要这么做呢？
+- **[breaks]**：断点相关，如 `break`、`breakpoints`、`clear`、`...`
+- **[source]**：源码相关，如 `list`、`disass`、`...`
+- **[execute]**：执行控制相关，如 `continue`、`step`、`next`、`...`
+- **[info]**：信息查看相关，如 `backtrace`、`print`、`pmem`、`...`
+- **[other]**：其余命令，如 `exit`、`help`、`...`
 
-- 需要允许用户自定义调试命令的别名，而不仅仅是 `cobra.Command.Aliases`中指定的这些，而cobra也没有提供可配置的方式来自由添加别名；
-- cobra框架中各个命令对应的处理函数只有cmd、flags、args参数，但是调试过程中我们需要维护一点状态相关的信息，并且需要将这些信息传递给调试命令的处理函数，当然是以参数的形式，而cobra框架中命令对应的处理函数的列表是无法传递额外参数的，而这些也不适合通过共享变量的形式来维护；
-- 除了要实现的这些功能，最终也希望能提供额外的扩展能力，我们可以为调试器嵌入starlark脚本引擎、注册新调试命令的函数，这样开发人员可以自定义starlark函数作为调试器的新的调试命令，这样来扩充调试器功能。要实现这些这就要求调试器实现能够对子命令的管理逻辑细节100%可控制，而cobra作为一个命令行管理框架存在一些限制；
-
-因此，在接下来的符号级调试器实现中，调试会话中的调试命令是通过重写的命令管理逻辑来完成的，而非像之前那样由cobra管理（调试器 go-delve/delve 也是这么做的)。
+输入 `help <cmd>` 时，会显示该命令的详细帮助信息。
 
 ### 用户交互设计
 
