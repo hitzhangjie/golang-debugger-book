@@ -5,7 +5,7 @@
 为了应对这些挑战，现代调试器普遍采用前后端分离式架构，并支持前后端的独立扩展、演进。本书的配套实现 godbgv2 采用如下分层：
 
 - 前端：`cmd/`（进程级入口命令）+ `cmd/debug/`（交互式会话命令）+ `pkg/terminal`（输出辅助）；
-- 服务层：`pkg/service/api`（前后端契约）、`pkg/service/rpc2`（RPC 方法）、`pkg/service/wire.go`（本地/远程装配）、`pkg/service/listenerpipe.go`（`net.Pipe` 监听器）；
+- 服务层：`pkg/service/api`（前后端契约）、`pkg/service/rpc`（JSON-RPC 方法）、`pkg/service/wire.go`（本地/远程装配）、`pkg/service/listenerpipe.go`（`net.Pipe` 监听器）；
 - 后端服务门面：`pkg/service/debugger`；
 - 符号层：`pkg/dwarf`（DWARF 解析）+ `pkg/proc`（函数、变量、goroutine、调用栈等符号视图）+ `pkg/locspec`（位置描述解析）；
 - 目标层：`pkg/target`（ptrace、线程、寄存器、内存、断点、continue/step）。
