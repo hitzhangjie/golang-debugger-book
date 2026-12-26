@@ -325,8 +325,8 @@ fmt.Printf("%s = %s (%s)\n", v.Name, v.Value, v.Type)
 ```text
 print <expr>
   cmd/debug/print.go → api.Client.PrintVariable
-    → rpc2.(*Client).PrintVariable             rpc2/client.go:190
-    → serverImpl.PrintVariable                 rpc2/server.go:494
+    → rpc.(*Client).PrintVariable              rpc/client.go
+    → serverImpl.PrintVariable                 rpc/server.go
     → debugger.PrintVariable                   debugger.go:414
     → proc.(*Target).EvalExpression            variables.go:400
     → proc.Eval(expr, lookup, mem)             eval.go:49
@@ -426,7 +426,7 @@ a+b = 300 (int)
 
 仍以上面的程序为例，在 `main.go:12` 停下后执行 `print a+b`，实测输出就是 `a+b = 300 (int)`。一次求值的完整路径：
 
-1. **前端**：`printCmd.RunE` 收到 `"a+b"`，调 `Client.PrintVariable("a+b")`，经 net/rpc（gob）到后端。
+1. **前端**：`printCmd.RunE` 收到 `"a+b"`，调 `Client.PrintVariable("a+b")`，经 JSON-RPC 到后端。
 2. **入口**：`Debugger.PrintVariable` → `Target.EvalExpression`，用 `t.variableLookup` 与 `t.readTargetMemorySize` 调 `proc.Eval`。
 3. **词法 + 语法**：`next()` 产出 `tokIdent("a")`、`tokOp("+")`、`tokIdent("b")`、`tokEOF`；`parseExpr(0)` 解析 `a`，中缀循环看到 `+`（优先级 4 ≥ 0），递归 `parseExpr(5)` 解析 `b`，组装 `binaryNode{"+", a, b}`。
 4. **求值 + 渲染**：`evalNode` 命中 `binaryNode`，递归求左：`identNode` 调 `lookup("a")`，经 `FuncForPC`、`FindVariable` 找到 DIE，位置表达式算出地址并读 8 字节得 100；右操作数同理得 200；`evalBinary("+", 100, 200)` 返回 `Value{Uint:300, Type:int}`。`EvalExpression` 把 `Uint` 填进 `Variable`，`Debugger.PrintVariable` 转成 `api.Variable{Name:"a+b", Type:"int", Value:"300"}`，前端 `fmt.Printf` 输出。

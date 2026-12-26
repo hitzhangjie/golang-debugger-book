@@ -40,7 +40,7 @@ loc ::= <funcname> | <file>:<line> | *<addr> | (+|-)<N> | /<regexp>/
 ```text
 cmd/debug/break.go   break <loc> [if <cond>] [-n <name>]
       │  Client.CreateBreakpoint(loc, cond, name)
-      │     └─ net/rpc: Debugger.CreateBreakpoint{Loc,Cond,Name}
+      │     └─ JSON-RPC: Debugger.CreateBreakpoint{Loc,Cond,Name}
       ▼
 service/debugger.Debugger.CreateBreakpoint        (debugger.go:103)
       │  Target.CreateBreakpointByLoc(loc, cond, name)
