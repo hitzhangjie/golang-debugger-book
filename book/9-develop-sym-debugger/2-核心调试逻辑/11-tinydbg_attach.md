@@ -63,17 +63,17 @@ $ godbg attach 12345
 main.main                                  进程启动时的一次性装配
   ├─ debugger.New()                        后端门面（此刻还没有目标进程）
   ├─ service.WireLocal(dbg)                net.Pipe 上的进程内 RPC
-  │    ├─ rpc2.NewServer(dbg) + go Accept  ← 服务端协程
-  │    └─ rpc.NewClient(cli) → rpc2.Client → cmd.Client
+  │    ├─ rpc.NewServer(dbg) + go rpc.Accept  ← 服务端协程
+  │    └─ rpc.NewJSONClient(cli) → rpc.Client → cmd.Client
   └─ cmd.Execute() → attachCmd.RunE
         │  ① 解析 pid  ② --waitfor 时轮询 Kill(pid, 0)
         ▼
 Client.Attach(pid)                         api.Client 契约方法（一次 RPC）
-        │   ── net.Pipe（本地）/ TCP（headless），gob 编解码 ──
+        │   ── net.Pipe（本地）/ TCP（headless），JSON-RPC 编解码 ──
         ▼
-rpc2.Client.Attach → "Debugger.Attach"
+rpc.Client.Attach → "Debugger.Attach"
         ▼
-rpc2.serverImpl.Attach → debugger.Debugger.Attach
+rpc.serverImpl.Attach → debugger.Debugger.Attach
         ▼
 target.AttachTargetProcess(pid)
   ├─ checkPid + PTRACE_ATTACH
@@ -140,13 +140,13 @@ func WireLocal(dbg *debugger.Debugger) (api.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	server := rpc2.NewServer(dbg)
-	go server.Accept(ln)
-	return rpc2.NewClientFrom(rpc.NewClient(cli)), nil
+	server := rpc.NewServer(dbg)
+	go rpc.Accept(server, ln)
+	return rpc.NewClientFrom(rpc.NewJSONClient(cli)), nil
 }
 ```
 
-`NewListenerPipe` 用 `net.Pipe()` 造一对同步连接，再包一个只能 `Accept` 一次的 `listenerPipe`：服务端协程从 `ln` 接受那条唯一连接，客户端拿 `cli` 建 `rpc.Client`。所以 `cmd.Client` 从一开始就是 RPC 客户端，attach 只是这条管道上的第一个用户。
+`NewListenerPipe` 用 `net.Pipe()` 造一对同步连接，再包一个只能 `Accept` 一次的 `listenerPipe`：服务端协程从 `ln` 接受那条唯一连接，客户端拿 `cli` 建 JSON-RPC 客户端。所以 `cmd.Client` 从一开始就是 RPC 客户端，attach 只是这条管道上的第一个用户。
 
 #### 命令层：`attachCmd`
 
@@ -196,7 +196,7 @@ var attachCmd = &cobra.Command{
 
 #### 一次 RPC 往返
 
-契约方法只有一个签名（`pkg/service/api/client.go`）：`Attach(pid int) ([]int, error)`——返回的是全部被跟踪到的线程 id。如果在这一版的 `pkg/service/rpc2/client.go` 里搜索 `Attach`，会看到它是实实在在的 RPC 调用：
+契约方法只有一个签名（`pkg/service/api/client.go`）：`Attach(pid int) ([]int, error)`——返回的是全部被跟踪到的线程 id。如果在这一版的 `pkg/service/rpc/client.go` 里搜索 `Attach`，会看到它是实实在在的 RPC 调用：
 
 ```go
 // Attach 跟踪一个正在运行的进程
@@ -207,7 +207,7 @@ func (c *Client) Attach(pid int) ([]int, error) {
 }
 ```
 
-服务端由 `rpc2.NewServer` 用 `RegisterName("Debugger", &serverImpl{dbg: dbg})` 注册，`net/rpc` 靠反射分派；方法是标准形状——两个指针参数、返回一个 `error`：
+服务端由 `rpc.NewServer` 用 `RegisterName("Debugger", &serverImpl{dbg: dbg})` 注册，`net/rpc` 靠反射分派；方法是标准形状——两个指针参数、返回一个 `error`：
 
 ```go
 // Attach 跟踪一个正在运行的进程
@@ -243,7 +243,7 @@ func (d *Debugger) Attach(pid int) ([]int, error) {
 
 注意这里的两步：`AttachTargetProcess` 只负责"把进程停下来"，`proc.NewTarget` 才建立符号层。两者都成功，`Attach` 才算成功——这正是符号级调试器与指令级调试器对 attach 的不同要求。
 
-于是可以正面回答那个容易被写错的问题：**attach 涉及 RPC**。本地模式下它是 `net.Pipe` 上的一次 `net/rpc` 调用，headless 模式下是 TCP 上的一次调用，编码、方法名、消息对完全相同。早期书稿"attach 不涉及 RPC、不要去 client 里找 Attach"的结论是错的，那反映的是另一个实现（服务端在启动时按配置 attach 好）。在 `godbgv2` 里，`Client.Attach` 就是这条链路的起点。
+于是可以正面回答那个容易被写错的问题：**attach 涉及 RPC**。本地模式下它是 `net.Pipe` 上的一次 JSON-RPC 调用，headless 模式下是 TCP 上的一次 JSON-RPC 调用，编码、方法名、消息对完全相同。早期书稿"attach 不涉及 RPC、不要去 client 里找 Attach"的结论是错的，那反映的是另一个实现（服务端在启动时按配置 attach 好）。在 `godbgv2` 里，`Client.Attach` 就是这条链路的起点。
 
 #### 目标层：`PTRACE_ATTACH` 与循环等待 SIGSTOP
 
@@ -584,7 +584,7 @@ attach 的多线程场景已有冒烟脚本 `testdata/script/ch6.18.1.txt`（`@s
 这一节把 `godbg attach <pid>` 从命令行走到了符号层，要点可以归纳为四句：
 
 1. **命令形态很小，语义很强。** 只有一个 pid 和一个 `--waitfor` 开关；不给第二个位置参数，不提供"attach 后立即继续"、可配置等待时长/间隔、多客户端。`--waitfor` 等的是"这个 pid 出现"，不是进程名。
-2. **attach 是一次真正的 RPC。** `attachCmd.RunE` 调 `Client.Attach`，经 `rpc2` 的 `"Debugger.Attach"`、`debugger.Debugger.Attach`，最后落到 `target.AttachTargetProcess`；本地模式走 `WireLocal` 建好的 `net.Pipe`，headless 模式走 TCP，两条路径共用同一套消息对与实现。早期"attach 不涉及 RPC"的结论已被这一版代码推翻。
+2. **attach 是一次真正的 RPC。** `attachCmd.RunE` 调 `Client.Attach`，经 `rpc` 的 `"Debugger.Attach"`、`debugger.Debugger.Attach`，最后落到 `target.AttachTargetProcess`；本地模式走 `WireLocal` 建好的 `net.Pipe`，headless 模式走 TCP，两条路径共用同一套消息对与实现。早期"attach 不涉及 RPC"的结论已被这一版代码推翻。
 3. **"停稳"和"停全"是目标层的两件脏活。** `PTRACE_ATTACH` 之后循环 `wait` 直到 attach 产生的 `SIGSTOP`（中途信号用 `PTRACE_CONT(sig=0)` 丢弃），再枚举 `/proc/<pid>/task/*` 逐个 attach，并给每个线程装上 `TRACECLONE`/`TRACEFORK`/`TRACEVFORK`/`TRACEEXEC` 选项。
 4. **attach 的真正增量在符号层。** `proc.NewTarget` 从 `/proc/<pid>/exe` 建 ELF/DWARF；`runtime.firstmoduledata` 的解析（全局变量查找、`DW_AT_location` 求址、字段偏移取自 DWARF、类型环检测）是 tag `ch9.2.11` 提交的内容，也是后续变量求值与 goroutine 列表的地基。
 
