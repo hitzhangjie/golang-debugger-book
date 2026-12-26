@@ -51,73 +51,72 @@ go符号级调试器的功能性需求，大家联想下常见调试器的使用
 
 #### 启动调试支持多种调试对象类型
 
-| 命令                   | 描述                                                                  |
-| ---------------------- | --------------------------------------------------------------------- |
-| godbg attach           | 调试一个正在运行中的process                                           |
-| godbg exec             | 启动并调试指定的go executable                                         |
-| godbg test             | 调试当前go package中的测试函数                                        |
-| godbg debug            | 调试当前go main module                                                |
-| godbg debug --headless | 类似gdbserver的headless模式                                           |
-| godbg dap              | 启动一个headless模式的服务，接收DAP协议请求，以方便与VSCode等进行集成 |
-| godbg core             | 启动并调试指定的coredump                                              |
-| godbg tracepoint       | 支持tracepoint能方便观察程序执行命中的函数                            |
+| 命令          | 描述                          |
+| ------------- | ----------------------------- |
+| godbg attach  | 调试一个正在运行中的process   |
+| godbg exec    | 启动并调试指定的go executable |
+| godbg debug   | 调试当前go main module        |
+| godbg core    | 启动并调试指定的coredump      |
+| godbg connect | 连接远程调试服务端            |
+| godbg version | 打印版本信息                  |
+
+`exec`、`attach`、`debug` 支持 `--headless` 选项，以调试服务端的方式运行，再由 `godbg connect` 连接后进入调试会话。
 
 #### 调试会话支持多种调试命令
 
 进入调试会话后，准备支持下面几类调试命令。每个分类下只列出几个代表性命令，完整命令清单见《核心调试命令》（9.2.00）。
 
-**1 Running the program**
+**1 运行程序**
 
-| 命令     | 别名 | 描述                                 |
-| -------- | ---- | :----------------------------------- |
-| continue | c    | Run until breakpoint or program termination. |
-| next     | n    | Step over to next source line.       |
-| step     | s    | Single step through program.         |
-| stepout  | so   | Step out of the current function.    |
+| 命令     | 别名 | 描述                   |
+| -------- | ---- | ---------------------- |
+| continue | c    | 运行到下一个断点处     |
+| next     | n    | 单步执行，跳过函数调用 |
+| step     | s    | 执行一条指令           |
+| stepout  | so   | 执行到当前函数返回     |
 
-**2 Manipulating breakpoints**
+**2 操作断点**
 
-| 命令        | 别名 | 描述                               |
-| ----------- | ---- | ---------------------------------- |
-| break       | b    | Sets a breakpoint.                 |
-| breakpoints | bp   | Print out info for active breakpoints. |
-| clear       |      | Deletes breakpoint.                |
-| condition   | cond | Set breakpoint condition.          |
+| 命令        | 别名 | 描述                   |
+| ----------- | ---- | ---------------------- |
+| break       | b    | 添加断点               |
+| breakpoints | bp   | 列出全部断点           |
+| clear       |      | 移除指定编号的断点     |
+| condition   | cond | 设置或清除断点激活条件 |
 
-**3 Viewing program variables and memory**
+**3 查看程序变量和内存**
 
-| 命令       | 别名 | 描述                                     |
-| ---------- | ---- | ---------------------------------------- |
-| print      | p    | Evaluate an expression.                  |
-| locals     |      | Print local variables.                   |
-| examinemem | x    | Examine raw memory at the given address. |
-| regs       |      | Print contents of CPU registers.         |
+| 命令  | 别名 | 描述           |
+| ----- | ---- | -------------- |
+| print | p    | 求值并打印变量 |
+| pmem  |      | 查看内存数据   |
+| pregs |      | 查看寄存器数据 |
+| set   |      | 修改变量值     |
 
-**4 Listing and switching between threads and goroutines**
+**4 列出并切换线程和 goroutine**
 
-| 命令       | 别名 | 描述                                    |
-| ---------- | ---- | --------------------------------------- |
-| goroutine  | gr   | Shows or changes current goroutine      |
-| goroutines | grs  | List program goroutines.                |
-| thread     | tr   | Switch to the specified thread.         |
-| threads    |      | Print out info for every traced thread. |
+| 命令       | 别名 | 描述                     |
+| ---------- | ---- | ------------------------ |
+| goroutine  | gr   | 显示或切换 goroutine     |
+| goroutines | grs  | 列出全部 goroutine       |
+| thread     | tr   | 切换调试上下文到指定线程 |
+| threads    |      | 列出全部线程             |
 
-**5 Viewing the call stack and selecting frames**
+**5 查看调用栈并选择栈帧**
 
-| 命令  | 别名 | 描述                                                            |
-| ----- | ---- | --------------------------------------------------------------- |
-| stack | bt   | Print stack trace.                                              |
-| frame |      | Set the current frame, or execute command on a different frame. |
-| up    |      | Move the current frame up.                                      |
-| down  |      | Move the current frame down.                                    |
+| 命令      | 别名 | 描述                 |
+| --------- | ---- | -------------------- |
+| backtrace | bt   | 打印当前线程的调用栈 |
+| frame     |      | 切换当前栈帧         |
 
-**6 Other commands**
+**6 其他命令**
 
-| 命令 | 别名     | 描述                     |
-| ---- | -------- | ------------------------ |
-| help | h        | Prints the help message. |
-| list | ls / l   | Show source code.        |
-| exit | quit / q | Exit the debugger.       |
+| 命令   | 别名   | 描述               |
+| ------ | ------ | ------------------ |
+| list   | ls / l | 显示位置附近的源码 |
+| disass | dis    | 反汇编机器指令     |
+| help   | h      | 打印帮助信息       |
+| exit   |        | 结束调试会话       |
 
 ### 调试命令管理
 
@@ -143,15 +142,15 @@ debugRootCmd.AddCommand(nextCmd)
 
 #### 命令分组
 
-cobra 不提供命令分组。UI 层用 annotation 记录分组，help 按分组展示。
+调试会话中的命令数量较多，为了方便查看帮助信息，这些命令按功能进行了分组。用户输入 `help` 时，命令会按照所属分组汇总显示：
 
-| 分组 | 命令举例 |
-| --- | --- |
-| breaks | `break`、`breakpoints`、`clear` |
-| source | `list` |
-| execute | `continue`、`step`、`stepout` |
-| info | `backtrace`、`print`、`goroutine` |
-| other | `exit`、`help` |
+- **[breaks]**：断点相关，如 `break`、`breakpoints`、`clear`
+- **[source]**：源码相关，如 `list`、`disass`
+- **[execute]**：执行控制相关，如 `continue`、`step`、`next`
+- **[info]**：信息查看相关，如 `backtrace`、`print`、`pmem`
+- **[other]**：其余命令，如 `exit`、`help`
+
+输入 `help <cmd>` 时，会显示该命令的详细帮助信息。
 
 ### 用户交互设计
 
