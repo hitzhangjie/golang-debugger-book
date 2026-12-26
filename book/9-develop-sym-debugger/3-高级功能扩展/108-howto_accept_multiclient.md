@@ -80,7 +80,7 @@ cmd.ServeHeadless = func(listenAddr string) error {
 		return err
 	}
 	fmt.Printf("godbg headless server listening on %s\n", ln.Addr())
-	rpc2.NewServer(dbg).Accept(ln)
+	rpc.Accept(rpc.NewServer(dbg), ln)
 	return nil
 }
 ```
@@ -88,16 +88,16 @@ cmd.ServeHeadless = func(listenAddr string) error {
 关键点有三：
 
 1. **整个进程只有一个 `*debugger.Debugger`**（`dbg`），本地模式和 headless 模式共用同一个实例。
-2. **RPC 服务端只包了这一个实例**：`NewServer(dbg)` 注册的 `serverImpl{dbg: dbg}` 是单例（`pkg/service/rpc2/server.go:322-334`），每条连接调用的都是它。
+2. **RPC 服务端只包了这一个实例**：`NewServer(dbg)` 注册的 `serverImpl{dbg: dbg}` 是单例（`pkg/service/rpc/server.go`），每条连接调用的都是它。
 3. **`Debugger` 里只有一个 `*proc.Target`**（`pkg/service/debugger/debugger.go:19-21`），而 `proc.Target` 只持有 `dbp`/`bi`/`bps`/`breaklets`/`selThread`/`selGoroutine` 这些**裸字段，没有锁**（`pkg/proc/target.go:11-20`）。
 
-另外要澄清一个容易误读的点：`rpc2.NewServer(dbg).Accept(ln)` 调用的是标准库 `net/rpc` 的 `Server.Accept`，它是**无限循环**，每来一条连接就 `go ServeConn(conn)`，不会因为第一条连接建立而停下。也就是说，godbgv2 的 headless 服务端并不会拒绝第二条连接 —— 传输层本来就是多连接的。
+另外要澄清一个容易误读的点：`rpc.Accept(rpc.NewServer(dbg), ln)` 是 JSON-RPC 的 accept 循环，对应标准库 `net/rpc` 的 `Server.Accept`，但使用 JSON-RPC 而非默认 Gob 编码。它是**无限循环**，每来一条连接就以 JSON-RPC 调用 `ServeConn`，不会因为第一条连接建立而停下。也就是说，godbgv2 的 headless 服务端并不会拒绝第二条连接，传输层本来就是多连接的。
 
 **但这不等于支持多客户端调试。** 那些连接拿到的是同一个会话的多个句柄：
 
 | 维度 | godbgv2 现状 |
 |---|---|
-| 传输层接受多条连接 | 有：`net/rpc.Server.Accept` 是无限循环 |
+| 传输层接受多条连接 | 有：`rpc.Accept` 是无限循环 |
 | 会话隔离 | 无：所有连接共用一个 `Debugger` / 一个 `proc.Target` |
 | 断点与选择状态 | 无：全局唯一，A 的 `thread 3` 会改掉 B 看到的线程视图 |
 | 并发安全 | 无：`proc.Target` 无锁，两条连接并发发 `continue` / `thread` 是数据竞争 |
@@ -132,7 +132,7 @@ type Session struct {
 三个配套改动：
 
 - `selThread` / `selGoroutine` 现在住在 `proc.Target` 里（`target.go:18-19`），必须挪到会话层（或按连接维护视图），否则 A 的切换会污染 B。断点表 `bps` 相反：断点属于被调试进程，应当共享 —— 但需要给每个断点记一个创建者，见第 3 点。
-- `rpc2.NewServer(dbg)` 要改成"每连接一个 `serverImpl`，各自持有 `Session`"。这里有个 `net/rpc` 的硬约束：接收者方法拿不到连接身份，所以"按连接分会话"只能在**每条连接上各起一个 `rpc.Server`** —— 自己写 accept 循环，`rpc2.NewServer(session).ServeConn(conn)`，放弃 `net/rpc.Server.Accept` 这个帮助函数（它把同一个 `server` 复用到所有连接上）。另一条路是把 session id 塞进每个请求参数，侵入面更大、也更易错。
+- `rpc.NewServer(dbg)` 要改成每连接一个 `serverImpl`，各自持有 `Session`。这里有个 `net/rpc` 的硬约束：接收者方法拿不到连接身份，所以按连接分会话只能在**每条连接上各起一个 `rpc.Server`**。自己写 accept 循环，对每条连接调用 `rpc.ServeConn(rpc.NewServer(session), conn)`，放弃当前这个把同一个 `server` 复用到所有连接上的 `rpc.Accept`。另一条路是把 session id 塞进每个请求参数，侵入面更大、也更易错。
 - 命令要在**跨连接**的层面上串行化。`net/rpc` 为每个请求起一个 goroutine，两个客户端同时 `continue` 会在同一个 `proc.Target` 上并发执行；`Session.mu` 只能保证本连接内部不并发，管不到别的连接。串行化点必须落在共享的 `debugger.Debugger` 上（一把大锁，或一条命令队列），再配一个 `gen` 版本号：目标状态被别的连接改过之后，本连接手里的 PC / 栈帧可能已经过期，至少要让 `bt`、`frame` 之类能判出"你看到的已经旧了"。
 
 #### 2. 谁负责收尾被调试进程
@@ -157,7 +157,7 @@ type Session struct {
   → CurrentSession.Stop()
   → AtExit → debug.Cleanup()            (cmd/session.go:32)
   → Client.ClearAll()                   (cmd/debug/exit.go:40)
-  → serverImpl.ClearAll                 (pkg/service/rpc2/server.go:458-460)
+  → serverImpl.ClearAll                 (pkg/service/rpc/server.go)
   → dbg.ClearAll()                      (pkg/service/debugger/debugger.go:145-150)
   → d.t.ClearAll()                      ← 单例 target 的断点表
 ```
