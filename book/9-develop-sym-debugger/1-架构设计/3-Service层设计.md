@@ -105,6 +105,12 @@ type Client interface {
 	ListBreakpoints() ([]Breakpoint, error)
 	// ClearBreakpoint 清除指定断点
 	ClearBreakpoint(id uint64) (*Breakpoint, error)
+	// ToggleBreakpoint 翻转断点的启用状态
+	ToggleBreakpoint(id uint64) error
+	// Trace 按函数名模式设置跟踪点
+	Trace(pattern string) ([]Tracepoint, error)
+	// Watch 在指定地址设置监视点
+	Watch(addr uint64, mode string) (*Watchpoint, error)
 	// ...
 
 	// 执行控制
@@ -116,6 +122,10 @@ type Client interface {
 	StepOut() (*StopInfo, error)
 	// Goroutines 列出全部 goroutine
 	Goroutines() ([]Goroutine, error)
+	// SwitchGoroutine 切换当前 goroutine
+	SwitchGoroutine(sel string) (*Goroutine, error)
+	// Call 在调试会话中调用函数
+	Call(name string, args []int64) (*CallResult, error)
 	// ...
 
 	// 符号层
@@ -127,7 +137,12 @@ type Client interface {
 	PCToLine(pc uint64) (string, int, error)
 	// PrintVariable 打印变量
 	PrintVariable(name string) (*Variable, error)
-	// ...
+	// Backtrace 回溯当前调用栈
+	Backtrace() ([]Frame, error)
+	// ListSource 列出指定位置附近的源码
+	ListSource(loc string) (*ListSourceResult, error)
+	// SetVariable 修改变量的值
+	SetVariable(expr string, value uint64) error
 }
 ```
 
