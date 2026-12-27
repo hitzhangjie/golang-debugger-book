@@ -2,14 +2,12 @@
 
 <img alt="arch" src="assets/debugger-arch.png" width="700px" />
 
-调试器前后端分离式架构，调试器的前端和后端需要通过 Service 层进行通信。尽管调试存在本地调试、远程调试两种类型，但是从架构设计上来看，后端都是希望以 API 调用的方式来处理请求、响应。
+调试器采用前后端分离式架构，前端和后端通过 Service 层进行通信。调试有本地调试、远程调试两种类型。从架构设计上，我们希望用一种统一的方式来处理调试请求和调试响应，所以这两种类型最终都可以以 API 调用的形式来请求调试服务。区别只在于调试请求、响应是否要走网络。
 
-远程调试场景下，前端、后端是以 C/S 方式来交互，后端自然是以 API 调用的方式来提供服务的；对于本地调试场景下，为了实现架构上的优雅统一，此时进程内逻辑会一分为二，一部分是前端逻辑，一部分是后端逻辑，它们之间通过 `net.Pipe` 进行协议通信。
+- 远程调试：JSON-RPC over network，前后端通过网络通信；
+- 本地调试：JSON-RPC over 本地实现的 `preConnectedListener`，也就是基于 `net.Pipe` 的 pipe。进程内逻辑一分为二，一部分是前端逻辑，一部分是后端逻辑。
 
-- 远程调试，通过真正的 C/S 网络通信来完成调试请求发送、处理、响应。为了简化收包、解包、编解码、序列化的问题，我们可以直接使用 Go 标准库提供的 JSON-RPC 实现来完成调试器前后端的网络通信；
-- 本地调试，在 `net.Pipe` 基础上实现一个 `preConnectedListener`，它实现了 `net.Listener` 接口，这样可以通过统一的 Accept 操作来完成前端、后端连接的建立；
-
-这样整个 Service 层的通信接口就可以统一用网络层的通信接口来完成连接建立，进而统一通过 API 调用的方式来完成请求发送、处理、响应，整体代码处理逻辑就非常优雅，接下来会详细介绍。
+这样整个 Service 层都可以统一通过 API 调用的方式来完成请求发送、处理、响应。接下来分别介绍远程调试和本地调试。
 
 ### 远程调试：JSON-RPC over network
 
@@ -21,7 +19,7 @@
 
 RPC 是 client/server 架构设计中常见的一种通讯模式，它的理念是让 client 端能够像本地方法调用一样来完成对服务端同名接口处理函数的请求，底层的服务发现、频控、熔断、序列化、编解码、网络通讯等细节全部在桩代码以及更底层的框架中予以解决。
 
-我们希望让调试器前后端通过 RPC 方式来通讯，这对以后我们扩展协议、简化编码复杂度很有价值，而我们又不希望额外引入 gRPC 等这么重的框架，该怎么办呢？Go 标准库对 JSON-RPC 提供了很好的支持，我们在标准库基础上完成 JSON-RPC 通讯。当然了，如果 client、server 运行在相同 host 上时，也可以考虑基于 UnixConn 进行通信。
+我们希望让调试器前后端通过 RPC 方式来通讯。RPC 的通信模式更简单，客户端编码也更简单，可理解性和可维护性更好。后续如果需要，还可以在这一层自然地加上 telemetry 遥测，或者在 RPC 调用前后加上 interceptors 拦截器。实现上直接使用 Go 标准库提供的 JSON-RPC 支持即可。当然了，如果 client、server 运行在相同 host 上时，也可以考虑基于 UnixConn 进行通信。
 
 JSON-RPC 与语言无关。`net/rpc` 默认使用的 Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适，也与上面架构图中的 json-rpc over network 对齐。
 
@@ -56,17 +54,55 @@ Go 标准库的 `net.Pipe()` 会准备好一条全双工的管道，并返回两
 
 前端 UI 层设计中我们列出了一些调试命令，包括启动调试的一些子命令 `attach`、`exec`、`debug`，还有一些调试会话中的交互式命令 `break`、`continue`、`step`、`print`。这些调试命令执行时，调试器前端会调用对应的调试器后端的 1 个 API 接口或者多个相关的 API 接口，来请求调试器后端完成响应处理。
 
-Service 层把这些能力收敛成一组前后端约定。前端接收并执行某个调试命令时，调用其中 1 个或者多个方法，并结合一些前端的计算、转换、展示，最终实现该调试命令。godbgv2 需要支持的 RPC 能力，可以按下面几组来理解：
+Service 层把这些能力收敛成一组前后端约定。前端接收并执行某个调试命令时，调用其中 1 个或者多个方法，并结合一些前端的计算、转换、展示，最终实现该调试命令。godbgv2 的 `api.Client` 按下面几组列出接口方法；内容较多的分组只列出代表性方法，其余用 `// ...` 省略。完整实现会在后续实现章节结合配套代码 godbgv2 展开。
 
-- **会话管理**：启动并跟踪进程、附加到已运行进程、分离、查询会话状态、结束被调试进程；
-- **线程与寄存器**：查看和切换线程，读写寄存器；
-- **内存**：读写目标进程内存；
-- **反汇编**：查询当前 PC，反汇编指定地址附近的指令；
-- **断点**：创建、列出、清除、开关断点，设置条件，以及跟踪点和监视点；
-- **执行控制**：继续执行、单步、跳出函数，查看和切换 goroutine，在调试会话中调用函数；
-- **符号层**：列出和查找函数，把 PC 对应到源码位置，查看源码，打印和修改变量，回溯调用栈。
+```go
+type Client interface {
+	// 会话管理
+	Launch(kind Kind, cmd string, args []string, opts *LaunchOptions) (int, error)
+	Attach(pid int) ([]int, error)
+	Detach() error
+	State() (*State, error)
+	Kill() error
 
-这些方法只负责把调试能力以 API 的形式暴露给前端。具体每个方法背后如何操作进程、如何读取调试信息，放到后面的实现章节再展开。
+	// 线程与寄存器
+	CurrentThread() (int, error)
+	Threads() ([]Thread, error)
+	SwitchThread(tid int) (*Thread, error)
+	ReadRegs(tid int) (*Registers, error)
+	WriteRegs(tid int, regs *Registers) error
+
+	// 内存
+	ReadMemory(addr uint64, size int) ([]byte, error)
+	WriteMemory(addr uint64, data []byte) error
+
+	// 反汇编
+	CurrentPC() (uint64, error)
+	Disassemble(addr, max uint64, syntax string) ([]AsmInstruction, error)
+	DisassembleWithBreakpointCleared(addr, max uint64, syntax string) ([]AsmInstruction, error)
+
+	// 断点
+	CreateBreakpoint(loc, cond, name string) ([]Breakpoint, error)
+	ListBreakpoints() ([]Breakpoint, error)
+	ClearBreakpoint(id uint64) (*Breakpoint, error)
+	ToggleBreakpoint(id uint64) error
+	// ...
+
+	// 执行控制
+	Step(tid int) error
+	Continue() (*StopInfo, error)
+	StepOut() (*StopInfo, error)
+	Goroutines() ([]Goroutine, error)
+	// ...
+
+	// 符号层
+	ListFunctions() ([]Function, error)
+	PrintVariable(name string) (*Variable, error)
+	Backtrace() ([]Frame, error)
+	ListSource(loc string) (*ListSourceResult, error)
+	// ...
+}
+```
 
 ### 本节小结
 
