@@ -2,12 +2,12 @@
 
 <img alt="arch" src="assets/debugger-arch.png" width="700px" />
 
-调试器采用前后端分离式架构，前端和后端通过 Service 层进行通信。调试有本地调试、远程调试两种类型。从架构设计上，我们希望用一种统一的方式来处理调试请求和调试响应，所以这两种类型最终都可以以 API 调用的形式来请求调试服务。区别只在于调试请求、响应是否要走网络。
+调试器采用前后端分离式架构，前端和后端通过 Service 层进行通信。调试有本地调试、远程调试两种类型。从架构设计上，我们希望用一种统一的方式来处理调试请求和调试响应，因此这两种类型最终都可以以 API 调用的形式来请求调试服务。区别只在于本地调试、远程调试时，调试请求和响应是否要走网络。
 
-- 远程调试：JSON-RPC over network，前后端通过网络通信；
-- 本地调试：JSON-RPC over 本地实现的 `preConnectedListener`，也就是基于 `net.Pipe` 的 pipe。进程内逻辑一分为二，一部分是前端逻辑，一部分是后端逻辑。
+- 远程调试：JSON-RPC over network；
+- 本地调试：JSON-RPC over 本地基于 `net.Pipe` 实现的 `preConnectedListener`，也就是 pipe。
 
-这样整个 Service 层都可以统一通过 API 调用的方式来完成请求发送、处理、响应。接下来分别介绍远程调试和本地调试。
+接下来分别介绍远程调试和本地调试。
 
 ### 远程调试：JSON-RPC over network
 
@@ -59,56 +59,75 @@ Service 层把这些能力收敛成一组前后端约定。前端接收并执行
 ```go
 type Client interface {
 	// 会话管理
+	// Launch 启动并跟踪进程
 	Launch(kind Kind, cmd string, args []string, opts *LaunchOptions) (int, error)
+	// Attach 附加到已运行进程
 	Attach(pid int) ([]int, error)
+	// Detach 分离被调试进程
 	Detach() error
+	// State 查询当前会话状态
 	State() (*State, error)
+	// Kill 结束被调试进程
 	Kill() error
 
 	// 线程与寄存器
+	// CurrentThread 返回当前线程
 	CurrentThread() (int, error)
+	// Threads 返回全部线程
 	Threads() ([]Thread, error)
+	// SwitchThread 切换当前线程
 	SwitchThread(tid int) (*Thread, error)
+	// ReadRegs 读取线程寄存器
 	ReadRegs(tid int) (*Registers, error)
+	// WriteRegs 写回线程寄存器
 	WriteRegs(tid int, regs *Registers) error
 
 	// 内存
+	// ReadMemory 读取目标进程内存
 	ReadMemory(addr uint64, size int) ([]byte, error)
+	// WriteMemory 写入目标进程内存
 	WriteMemory(addr uint64, data []byte) error
 
 	// 反汇编
+	// CurrentPC 返回当前 PC
 	CurrentPC() (uint64, error)
+	// Disassemble 反汇编指定地址附近的指令
 	Disassemble(addr, max uint64, syntax string) ([]AsmInstruction, error)
+	// DisassembleWithBreakpointCleared 反汇编时临时还原断点处的原始指令
 	DisassembleWithBreakpointCleared(addr, max uint64, syntax string) ([]AsmInstruction, error)
 
 	// 断点
+	// AddBreakpoint 在指定地址添加断点
 	AddBreakpoint(addr uint64) (*Breakpoint, error)
+	// CreateBreakpoint 按位置描述创建断点
 	CreateBreakpoint(loc, cond, name string) ([]Breakpoint, error)
+	// ListBreakpoints 列出全部断点
 	ListBreakpoints() ([]Breakpoint, error)
+	// ClearBreakpoint 清除指定断点
 	ClearBreakpoint(id uint64) (*Breakpoint, error)
-	SetBreakpointCondition(id uint64, cond string) error
-	ToggleBreakpoint(id uint64) error
-	Trace(pattern string) ([]Tracepoint, error)
-	Watch(addr uint64, mode string) (*Watchpoint, error)
 	// ...
 
 	// 执行控制
+	// Step 单步执行
 	Step(tid int) error
+	// Continue 继续执行
 	Continue() (*StopInfo, error)
+	// StepOut 执行到当前函数返回
 	StepOut() (*StopInfo, error)
+	// Goroutines 列出全部 goroutine
 	Goroutines() ([]Goroutine, error)
-	SwitchGoroutine(sel string) (*Goroutine, error)
-	Call(name string, args []int64) (*CallResult, error)
 	// ...
 
 	// 符号层
+	// ListFunctions 列出全部函数
 	ListFunctions() ([]Function, error)
+	// FindFunction 按名称查找函数
 	FindFunction(name string) (*Function, error)
+	// PCToLine 把 PC 对应到源码位置
 	PCToLine(pc uint64) (string, int, error)
+	// PrintVariable 打印变量
 	PrintVariable(name string) (*Variable, error)
-	Backtrace() ([]Frame, error)
-	ListSource(loc string) (*ListSourceResult, error)
-	SetVariable(expr string, value uint64) error
+	// ...
 }
 ```
 
