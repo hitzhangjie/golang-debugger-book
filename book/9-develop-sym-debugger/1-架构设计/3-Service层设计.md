@@ -82,10 +82,14 @@ type Client interface {
 	DisassembleWithBreakpointCleared(addr, max uint64, syntax string) ([]AsmInstruction, error)
 
 	// 断点
+	AddBreakpoint(addr uint64) (*Breakpoint, error)
 	CreateBreakpoint(loc, cond, name string) ([]Breakpoint, error)
 	ListBreakpoints() ([]Breakpoint, error)
 	ClearBreakpoint(id uint64) (*Breakpoint, error)
+	SetBreakpointCondition(id uint64, cond string) error
 	ToggleBreakpoint(id uint64) error
+	Trace(pattern string) ([]Tracepoint, error)
+	Watch(addr uint64, mode string) (*Watchpoint, error)
 	// ...
 
 	// 执行控制
@@ -93,14 +97,18 @@ type Client interface {
 	Continue() (*StopInfo, error)
 	StepOut() (*StopInfo, error)
 	Goroutines() ([]Goroutine, error)
+	SwitchGoroutine(sel string) (*Goroutine, error)
+	Call(name string, args []int64) (*CallResult, error)
 	// ...
 
 	// 符号层
 	ListFunctions() ([]Function, error)
+	FindFunction(name string) (*Function, error)
+	PCToLine(pc uint64) (string, int, error)
 	PrintVariable(name string) (*Variable, error)
 	Backtrace() ([]Frame, error)
 	ListSource(loc string) (*ListSourceResult, error)
-	// ...
+	SetVariable(expr string, value uint64) error
 }
 ```
 
