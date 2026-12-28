@@ -23,9 +23,7 @@ RPC 是 client/server 架构设计中常见的一种通讯模式，它的理念�
 
 JSON-RPC 与语言无关。`net/rpc` 默认使用的 Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适。
 
-> 在本书配套的调试器实现 demo 中，网络通讯、RPC 是实现前后端分离式架构的基础。
->
-> 作者假定读者朋友已经掌握了 RPC 相关的知识，因此不会在本书正文部分对相关内容进行大篇幅的介绍。如您对相关内容感兴趣，可以自行从网络上检索相关资料。
+> 在本书配套的调试器实现 demo 中，网络通讯、RPC 是实现前后端分离式架构的基础。作者假定读者朋友已经掌握了 RPC 相关的知识，因此不会在本书正文部分对相关内容进行大篇幅的介绍。如您对相关内容感兴趣，可以自行从网络上检索相关资料。
 
 ### 本地调试：JSON-RPC over net.Pipe
 
@@ -54,7 +52,9 @@ Go 标准库的 `net.Pipe()` 会准备好一条全双工的管道，并返回两
 
 前端 UI 层设计中我们列出了一些调试命令，包括启动调试的一些子命令 `attach`、`exec`、`debug`，还有一些调试会话中的交互式命令 `break`、`continue`、`step`、`print`。这些调试命令执行时，调试器前端会调用对应的调试器后端的 1 个 API 接口或者多个相关的 API 接口，来请求调试器后端完成响应处理。
 
-Service 层把这些能力收敛成一组前后端约定。前端接收并执行某个调试命令时，调用其中 1 个或者多个方法，并结合一些前端的计算、转换、展示，最终实现该调试命令。godbgv2 的 `api.Client` 按下面几组列出接口方法；内容较多的分组只列出代表性方法，其余用 `// ...` 省略。完整实现会在后续实现章节结合配套代码 godbgv2 展开。
+Service 层把这些能力收敛成一组前后端约定。前端接收并执行某个调试命令时，调用其中 1 个或者多个方法，并结合一些前端的计算、转换、展示，最终实现该调试命令。
+
+godbgv2 的 `api.Client` 定义了会话管理、线程与寄存器控制、内存读写控制、反汇编、断点控制、执行控制、符号层解析等相关的接口。篇幅原因，我们只会列出分组中的代表性方法，完整方法列表及实现会在后续章节结合配套代码进行介绍。
 
 ```go
 type Client interface {
@@ -69,6 +69,7 @@ type Client interface {
 	State() (*State, error)
 	// Kill 结束被调试进程
 	Kill() error
+  	...
 
 	// 线程与寄存器
 	// CurrentThread 返回当前线程
@@ -81,12 +82,14 @@ type Client interface {
 	ReadRegs(tid int) (*Registers, error)
 	// WriteRegs 写回线程寄存器
 	WriteRegs(tid int, regs *Registers) error
+  	...
 
 	// 内存
 	// ReadMemory 读取目标进程内存
 	ReadMemory(addr uint64, size int) ([]byte, error)
 	// WriteMemory 写入目标进程内存
 	WriteMemory(addr uint64, data []byte) error
+  	...
 
 	// 反汇编
 	// CurrentPC 返回当前 PC
@@ -95,6 +98,7 @@ type Client interface {
 	Disassemble(addr, max uint64, syntax string) ([]AsmInstruction, error)
 	// DisassembleWithBreakpointCleared 反汇编时临时还原断点处的原始指令
 	DisassembleWithBreakpointCleared(addr, max uint64, syntax string) ([]AsmInstruction, error)
+  	...
 
 	// 断点
 	// AddBreakpoint 在指定地址添加断点
@@ -111,7 +115,7 @@ type Client interface {
 	Trace(pattern string) ([]Tracepoint, error)
 	// Watch 在指定地址设置监视点
 	Watch(addr uint64, mode string) (*Watchpoint, error)
-	// ...
+	...
 
 	// 执行控制
 	// Step 单步执行
@@ -126,7 +130,7 @@ type Client interface {
 	SwitchGoroutine(sel string) (*Goroutine, error)
 	// Call 在调试会话中调用函数
 	Call(name string, args []int64) (*CallResult, error)
-	// ...
+	...
 
 	// 符号层
 	// ListFunctions 列出全部函数
@@ -143,11 +147,14 @@ type Client interface {
 	ListSource(loc string) (*ListSourceResult, error)
 	// SetVariable 修改变量的值
 	SetVariable(expr string, value uint64) error
+  	...
 }
 ```
 
-您现在开始感到了惊讶，怎么需要这么多接口？如果我们是做个玩具，那它会相对来说比较简单；如果我们是做个达到可用水准的工具，它就没那么简单了。上述接口 `go-delve/delve` 都已经实现，在我们的demo调试器中，由于篇幅原因，我们只会讲述那些最核心的接口的实现，其他的接口读者可以自行实现，或者参考下delve的实现。
+您可能会略感惊讶，怎么需要这么多接口？如果我们是做个玩具，那它会相对来说比较简单，要实现的接口也会比较少。但如果我们是做个达到可用水准的工具，肯定就没那么简单了。上述接口还只是我们示例工程 godbgv2 为了演示最核心的调试能力所必须支持的接口。如果要实现 delve 那样更加完备的调试能力，需要扩展支持的能力就更多了。
 
 ### 本节小结
 
-本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的 RPC 能力分组，换言之我们接下来的任务就是围绕着在前后端去实现这些 RPC 接口。下一节介绍后端符号层设计，讲调试器后端如何利用 DWARF 调试信息建立起指令地址与源码层面视图之间的转换。
+本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的 RPC 能力分组，换言之我们接下来的任务就是在前后端去实现这些 RPC 接口。
+
+下一节我们介绍后端符号层设计，讲调试器后端如何利用 DWARF 调试信息，建立起指令地址与源码层面视图之间的转换关系。第 8 章已经系统介绍过 DWARF 调试信息标准，以及 Go 中如何读取、解析和应用这些信息。接下来我们就来看看，在符号级调试器的整体架构中如何设计符号层——有了它，机器视图与源码视图之间就有了桥梁。
