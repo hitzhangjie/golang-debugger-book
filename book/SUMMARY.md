@@ -146,7 +146,7 @@
     * [9.3.104 读取分离存储的DWARF数据](9-develop-sym-debugger/3-高级功能扩展/104-howto_read_separate_dwarfdata.md)
     * [9.3.105 自动推测源文件路径映射](9-develop-sym-debugger/3-高级功能扩展/105-howto_guess_substitutepath.md)
     * [9.3.106 实现目标进程IO重定向](9-develop-sym-debugger/3-高级功能扩展/106-howto_redirect_target_io.md)
-    * [9.3.107 支持用户偏好配置](9-develop-sym-debugger/3-高级功能扩展/107-howto_customize_tinydbg.md)
+    * [9.3.107 支持用户偏好配置](9-develop-sym-debugger/3-高级功能扩展/107-howto_customize.md)
     * [9.3.108 支持多客户端调试模式](9-develop-sym-debugger/3-高级功能扩展/108-howto_accept_multiclient.md)
     * [9.3.109 支持调试活动记录本](9-develop-sym-debugger/3-高级功能扩展/109-howto_transcript_debugging.md)
     * [9.3.110 如何实现确定性调试](9-develop-sym-debugger/3-高级功能扩展/110-howto_debug_deterministically.md)
