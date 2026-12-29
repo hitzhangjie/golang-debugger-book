@@ -119,6 +119,7 @@
     * [9.2.44 godbg> step（源码级）](9-develop-sym-debugger/2-核心调试逻辑/44-debug_step.md)
     * [9.2.45 godbg> step-instruction](9-develop-sym-debugger/2-核心调试逻辑/45-debug_step_instruction.md)
     * [9.2.46 godbg> next-instruction](9-develop-sym-debugger/2-核心调试逻辑/46-debug_next_instruction.md)
+    * [9.2.47 godbg core：命令与只读会话](9-develop-sym-debugger/2-核心调试逻辑/47-godbg_core_command.md)
   * [9.3 高级功能扩展](9-develop-sym-debugger/3-高级功能扩展/README.md)
     * [9.3.100 集成starlark](9-develop-sym-debugger/3-高级功能扩展/100-howto_integrate_starlark.md)
     * [9.3.101 基于eBPF跟踪](9-develop-sym-debugger/3-高级功能扩展/101-howto_tracing_via_ebpf.md)

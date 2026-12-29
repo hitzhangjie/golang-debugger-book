@@ -2,7 +2,7 @@
 
 可执行与可链接格式(ELF) 🧝 用于编译输出(`.o`文件)、可执行文件、共享库和核心转储文件。前几种用途在[System V ABI规范](http://www.sco.com/developers/devspecs/gabi41.pdf)和[工具接口标准(TIS) ELF规范](http://refspecs.linuxbase.org/elf/elf.pdf)中都有详细说明，但关于ELF格式在核心转储中的使用似乎没有太多文档。
 
-本文是 [9.2.15 tinydbg core](../9-develop-sym-debugger/2-核心调试逻辑/15-tinydbg_core.md) 一节的补充阅读材料。在该节中我们会介绍 `tinydbg core [executable] [corefile]` 对core文件进行调试，在此之前我们必须先了解下Core文件的事实上的规范，要记录些什么，按什么格式记录，如何兼容不同的调试器。理解了Core文件内容如何生成，也就理解了调试器读取Core文件时应该如何读取，才能重建问题现场。
+本文是 [9.2.15 godbg core（文件解析）](../9-develop-sym-debugger/2-核心调试逻辑/15-godbg_core.md) 一节的补充阅读材料。在该节中我们会介绍 godbgv2 的 core 文件解析后端，以及顶层 `godbg core <corefile> <executable>` 命令（9.2.47）如何复用符号层调试 core 文件。在此之前我们必须先了解下Core文件的事实上的规范，要记录些什么，按什么格式记录，如何兼容不同的调试器。理解了Core文件内容如何生成，也就理解了调试器读取Core文件时应该如何读取，才能重建问题现场。
 
 这篇文章 [Anatomy of an ELF core file](https://www.gabriel.urdhr.fr/2015/05/29/core-file/) 中对Core文件的事实上的规范进行了梳理、总结，以下是摘录在这篇文章中的一些关于Core文件的说明。
 
@@ -218,7 +218,7 @@ ELF核心转储文件通常不会包含节头表。Linux内核在生成核心转
       O (extra OS processing required) o (OS specific), p (processor specific
 ```
 
-注意，tinydbg中也不生成这里的节头表，只生成程序头表，因为借鉴相关的实现的时候，也是参考了Linux内核中的部分实现逻辑，而Linux内核生成Core文件时不生成sections。
+注意，godbgv2 的 `dump` 同样不生成这里的节头表，只生成程序头表；这一选择参考了 Linux 内核生成 core 文件时不生成 sections 的做法。
 
 ### Notes
 
@@ -302,7 +302,7 @@ ELF核心转储文件通常不会包含节头表。Linux内核在生成核心转
 > 1. 每个线程上下文(2个或更多NOTE条目)包含在其自己的段(PT_NOTE)中
 > 2. 所有线程上下文存储在单个段(PT_NOTE)中。这种情况稍微复杂一些,因为在解析时我们必须找到新线程的起始位置。当前实现在找到 NT_PRSTATUS 或 NT_PRPSINFO NOTE 条目时标记新线程的开始。
 
-在我们的 `tinydbg> dump [output]` 生成core文件时，是将多线程信息放在一个PT_NOTE中进行处理的。
+在我们的 `godbg> dump [file]` 生成 core 文件时，是将多线程信息放在一个 PT_NOTE 中进行处理的。
 
 #### 文件关联
 
@@ -370,7 +370,7 @@ ELF核心转储文件通常不会包含节头表。Linux内核在生成核心转
 
 ### 本节小结
 
-本文介绍了Linux系统中core dump文件的大致信息构成，并对core dump的生成实践进行了介绍，比如Linux内核、gdb、lldb调试器的做法。在了解了这些之后，请回到 [9.2.15 tinydbg core](../9-develop-sym-debugger/2-核心调试逻辑/15-tinydbg_core.md) 一节，继续阅读tinydbg中调试会话命令 `tinydbg> dump [output]` 如何生成core文件，以及 `tinydbg core [executable] [core]` 如何加载core文件并重建问题现场。
+本文介绍了Linux系统中core dump文件的大致信息构成，并对core dump的生成实践进行了介绍，比如Linux内核、gdb、lldb调试器的做法。在了解了这些之后，请回到 [9.2.15 godbg core（文件解析）](../9-develop-sym-debugger/2-核心调试逻辑/15-godbg_core.md) 一节，继续阅读 godbgv2 的 `dump` 命令（9.2.60）如何生成 core 文件；再读 [9.2.47 godbg core](../9-develop-sym-debugger/2-核心调试逻辑/47-godbg_core_command.md)，看 `godbg core <corefile> <executable>` 如何加载 core 文件并重建问题现场。
 
 ### 参考文献
 * [Anatomy of an ELF core file](https://www.gabriel.urdhr.fr/2015/05/29/core-file/)
