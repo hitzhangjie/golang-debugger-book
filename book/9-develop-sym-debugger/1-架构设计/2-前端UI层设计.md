@@ -1,7 +1,5 @@
 ## 前端UI层设计
 
-<img alt="arch" src="assets/debugger-arch.png" width="700px" />
-
 联想下调试器的整体架构设计，前后端分离式架构中，前端部分主要包括两部分：
 
 - UI层为用户提供调试相关的界面交互逻辑；

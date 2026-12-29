@@ -1,7 +1,5 @@
 ## Service层设计
 
-<img alt="arch" src="assets/debugger-arch.png" width="700px" />
-
 调试器采用前后端分离式架构，前端和后端通过 Service 层进行通信。调试有本地调试、远程调试两种类型。从架构设计上，我们希望用一种统一的方式来处理调试请求和调试响应，因此这两种类型最终都可以以 API 调用的形式来请求调试服务。区别只在于本地调试、远程调试时，调试请求和响应是否要走网络。
 
 - 远程调试：JSON-RPC over network；
@@ -21,7 +19,7 @@ RPC 是 client/server 架构设计中常见的一种通讯模式，它的理念�
 
 我们希望让调试器前后端通过 RPC 方式来通讯。RPC 的通信模式更简单，客户端编码也更简单，可理解性和可维护性更好。后续如果需要，还可以在这一层自然地加上 telemetry 遥测，或者在 RPC 调用前后加上 interceptors 拦截器。实现上直接使用 Go 标准库提供的 JSON-RPC 支持即可。当然了，如果 client、server 运行在相同 host 上时，也可以考虑基于 UnixConn 进行通信。
 
-JSON-RPC 与语言无关。`net/rpc` 默认使用的 Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适，也与上面架构图中的 json-rpc over network 对齐。
+JSON-RPC 与语言无关。`net/rpc` 默认使用的 Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适，与 9.1.1 架构图中的 json-rpc over network 对齐。
 
 > 在本书配套的调试器实现 demo 中，网络通讯、RPC 是实现前后端分离式架构的基础，但是并不是实现 go 符号级调试器最困难的部分。
 >
