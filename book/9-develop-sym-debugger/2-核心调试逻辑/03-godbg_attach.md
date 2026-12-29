@@ -449,7 +449,7 @@ func (r *Reader) typeFromDIE(entry *stddwarf.Entry, seen map[stddwarf.Offset]boo
 
 同一个提交还修了结构体字段的枚举方式：旧实现用 `walkEntry` 深度优先遍历，会把内嵌结构体的成员也当成外层结构体的字段（偏移自然全错）；新实现只取直接子级，每读一个成员就 `SkipChildren`，数组的 `DW_TAG_subrange_type` 同理。这两处合起来，才能保证 `runtime.moduledata` 的字段名与偏移一一对上——这正是 `ModuleData` 能在不同 Go 版本上工作的原因。
 
-**这条能力现在被谁用。** `ModuleData()` 目前只有 `pkg/proc/moduledata_test.go` 在调用，命令行里没有一条命令直接打印它；但它引入的两块基础设施已经在后面生效：`FindGlobalVariable` 被 9.2.20 的变量求值（`pkg/proc/variables.go` 查全局变量）和 9.2.100 的 goroutine 列表（`runtime.allgs`）复用，`TypeFromDIE` 的环检测与直接子级遍历则被所有结构体类型的解析共用。本节把它放在 attach 之后讲，不是因为它"被 attach 命令调用"，而是因为 **attach 是符号层第一个必须回答"符号从哪来"的入口**，而 `runtime.firstmoduledata` 是符号层里第一个自己描述自己的结构。
+**这条能力现在被谁用。** `ModuleData()` 目前只有 `pkg/proc/moduledata_test.go` 在调用，命令行里没有一条命令直接打印它；但它引入的两块基础设施已经在后面生效：`FindGlobalVariable` 被 9.2.20 的变量求值（`pkg/proc/variables.go` 查全局变量）和 9.2.25 的 goroutine 列表（`runtime.allgs`）复用，`TypeFromDIE` 的环检测与直接子级遍历则被所有结构体类型的解析共用。本节把它放在 attach 之后讲，不是因为它"被 attach 命令调用"，而是因为 **attach 是符号层第一个必须回答"符号从哪来"的入口**，而 `runtime.firstmoduledata` 是符号层里第一个自己描述自己的结构。
 
 #### 会话与退出：detach 还是 kill
 

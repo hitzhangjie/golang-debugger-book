@@ -37,7 +37,7 @@ cmd/debug/trace.go  trace <regexp>
       再 passOverStop() 还原指令 → PC-- → 单步 → 恢复断点
 ```
 
-函数清单来自符号层：`ListFunctions` 遍历 DWARF 的 `DW_TAG_subprogram`，得到每个函数的 `Name/Entry/End`，按入口地址升序缓存在 `BinaryInfo` 上（`pkg/proc/funcs.go`，详见 9.2.19/9.2.100）。其中 `Entry` 就是 `DW_AT_low_pc`，这解释了为什么跟踪点只落在函数入口——"一个函数一条符号记录"能表达的只有这个地址。
+函数清单来自符号层：`ListFunctions` 遍历 DWARF 的 `DW_TAG_subprogram`，得到每个函数的 `Name/Entry/End`，按入口地址升序缓存在 `BinaryInfo` 上（`pkg/proc/funcs.go`，详见 9.2.19/9.2.25）。其中 `Entry` 就是 `DW_AT_low_pc`，这解释了为什么跟踪点只落在函数入口——"一个函数一条符号记录"能表达的只有这个地址。
 
 返回点和参数不是一条记录能表达的：同一个函数有很多调用点，返回地址因此有很多个；参数和返回值要先按 ABI 找到寄存器或栈槽，再按类型解析。做这两件事需要完整的表达式求值栈，代价远超"打印一行"。godbgv2 选择只做最便宜的那件事。
 
