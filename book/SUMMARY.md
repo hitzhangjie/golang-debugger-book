@@ -137,6 +137,7 @@
     * [9.2.49 godbg> examinemem / x](9-develop-sym-debugger/2-核心调试逻辑/49-debug_pmem_alias.md)
     * [9.2.50 godbg> regs](9-develop-sym-debugger/2-核心调试逻辑/50-debug_regs_alias.md)
     * [9.2.51 godbg> sources](9-develop-sym-debugger/2-核心调试逻辑/51-debug_sources.md)
+    * [9.2.52 9.2 能力收口](9-develop-sym-debugger/2-核心调试逻辑/52-summary.md)
   * [9.3 高级功能扩展](9-develop-sym-debugger/3-高级功能扩展/README.md)
     * [9.3.100 集成starlark](9-develop-sym-debugger/3-高级功能扩展/100-howto_integrate_starlark.md)
     * [9.3.101 基于eBPF跟踪](9-develop-sym-debugger/3-高级功能扩展/101-howto_tracing_via_ebpf.md)
