@@ -431,7 +431,7 @@ a+b = 300 (int)
 3. **词法 + 语法**：`next()` 产出 `tokIdent("a")`、`tokOp("+")`、`tokIdent("b")`、`tokEOF`；`parseExpr(0)` 解析 `a`，中缀循环看到 `+`（优先级 4 ≥ 0），递归 `parseExpr(5)` 解析 `b`，组装 `binaryNode{"+", a, b}`。
 4. **求值 + 渲染**：`evalNode` 命中 `binaryNode`，递归求左：`identNode` 调 `lookup("a")`，经 `FuncForPC`、`FindVariable` 找到 DIE，位置表达式算出地址并读 8 字节得 100；右操作数同理得 200；`evalBinary("+", 100, 200)` 返回 `Value{Uint:300, Type:int}`。`EvalExpression` 把 `Uint` 填进 `Variable`，`Debugger.PrintVariable` 转成 `api.Variable{Name:"a+b", Type:"int", Value:"300"}`，前端 `fmt.Printf` 输出。
 
-第 4 步的“位置表达式求值”不在本节范围内——那是变量定位链路（9.2.33 小节）的内容；本节只关心求值器如何调用 `lookup`，以及拿到 `Value` 之后怎么算。
+第 4 步的“位置表达式求值”不在本节范围内——那是变量定位链路（9.2.20 小节）的内容；本节只关心求值器如何调用 `lookup`，以及拿到 `Value` 之后怎么算。
 
 #### 如果你想细致掌握
 
@@ -508,7 +508,7 @@ Error: breakpoint 1 condition "pt.X == 1" eval error:
 - 能力边界明确：支持标识符、字段、下标、解引用、取址、算术、比较、逻辑、`len`/`cap`；不支持函数调用（`len`/`cap` 除外）、类型转换、切片表达式、map/channel、方法调用、接口断言、`complex`/`imag`/`real`；
 - 作用域处理是当前最大的简化：`FindVariable` 取函数子树里第一个同名 DIE，不看 PC 与 `lexical_block`，嵌套作用域下可能取错变量。
 
-后续小节会补齐求值器的两端：变量定位链路（9.2.33）让 `lookup` 真正从 DWARF 与栈帧里算出地址，内存表达式与 `set`（9.2.36/9.2.37）把可寻址对象写回；条件断点的完整流程在 9.2.23 展开。
+后续小节会补齐求值器的两端：变量定位链路（9.2.20）让 `lookup` 真正从 DWARF 与栈帧里算出地址，内存表达式与 `set`（9.2.23/9.2.24）把可寻址对象写回；条件断点的完整流程在 9.2.15 展开。
 
 ### 参考文献
 

@@ -6,9 +6,9 @@ core 文件是进程在某一时刻的内存与寄存器快照。它不一定是
 
 godbgv2 的 core 工作分成三段：
 
-- **9.2.15（本节）**：解析 ELF core 的后端基础——PT_LOAD、NT_PRSTATUS、NT_PRPSINFO，以及接入符号层所需的寄存器与内存读取接口。
-- **9.2.47**：顶层 `godbg core` 命令与只读会话接入，复用 `bt`/`regs`/`print`/`list`/`vars`/`frame`。
-- **9.2.60**：反向的 `dump` 命令，从当前停止的活进程写出同样格式的 core。
+- **9.2.07（本节）**：解析 ELF core 的后端基础——PT_LOAD、NT_PRSTATUS、NT_PRPSINFO，以及接入符号层所需的寄存器与内存读取接口。
+- **9.2.34**：顶层 `godbg core` 命令与只读会话接入，复用 `bt`/`regs`/`print`/`list`/`vars`/`frame`。
+- **9.2.47**：反向的 `dump` 命令，从当前停止的活进程写出同样格式的 core。
 
 ### 基础知识
 
@@ -46,7 +46,7 @@ echo "/tmp/core-%e-%p-%t" > /proc/sys/kernel/core_pattern
 
 ##### 自定义工具生成
 
-gdb 的 `gcore`、godbgv2 的 `dump` 走另一条路：先让目标停止在已知状态，再通过 `ptrace` 读取 `/proc/<pid>/maps` 列出的内存、读取各线程寄存器，并自行组织 ELF core。这样不必真的“打崩”进程，也便于在调试会话里随时保存现场。godbgv2 的生成算法见 9.2.60。
+gdb 的 `gcore`、godbgv2 的 `dump` 走另一条路：先让目标停止在已知状态，再通过 `ptrace` 读取 `/proc/<pid>/maps` 列出的内存、读取各线程寄存器，并自行组织 ELF core。这样不必真的“打崩”进程，也便于在调试会话里随时保存现场。godbgv2 的生成算法见 9.2.47。
 
 ### godbgv2 的后端解析
 
@@ -61,11 +61,11 @@ gdb 的 `gcore`、godbgv2 的 `dump` 走另一条路：先让目标停止在已�
 
 这些解析结果在 `pkg/proc/target.go` 的 `NewCoreTarget(executable, corefile)` 中连接到符号层：`Target` 同时持有可执行文件的 `BinaryInfo` 与 core 的 `CoreFile`。内存读取统一走 `readMemoryAt`（实时模式调用 ptrace，core 模式读取内存镜像），寄存器由 `ReadRegs` 从 NT_PRSTATUS 取，反汇编从内存镜像读字节后交给目标层的纯反汇编函数。
 
-为了让 core 与实时调试复用同一套 `bt`/`print`/`vars`，`Target.Registers`、`Target.Threads`、`Target.SelectThread` 等路径都增加了 core 分支；`pkg/service/debugger` 通过 `Debugger.OpenCore` 创建会话并在 `Kill`/`Detach` 时关闭文件句柄。写操作的护栏与命令接入细节放在 9.2.47。
+为了让 core 与实时调试复用同一套 `bt`/`print`/`vars`，`Target.Registers`、`Target.Threads`、`Target.SelectThread` 等路径都增加了 core 分支；`pkg/service/debugger` 通过 `Debugger.OpenCore` 创建会话并在 `Kill`/`Detach` 时关闭文件句柄。写操作的护栏与命令接入细节放在 9.2.34。
 
 ### 验证
 
-`pkg/proc/core` 的单元测试覆盖 PT_LOAD/NT_PRSTATUS/NT_PRPSINFO 与内存读取；`testdata/script/ch9.2.47.txt` 以 `dump` 生成一份真实 core 后重新加载，验证 `threads`/`bt`/`regs`。本地也可直接：
+`pkg/proc/core` 的单元测试覆盖 PT_LOAD/NT_PRSTATUS/NT_PRPSINFO 与内存读取；`testdata/script/ch9.2.34.txt` 以 `dump` 生成一份真实 core 后重新加载，验证 `threads`/`bt`/`regs`。本地也可直接：
 
 ```bash
 godbg core /tmp/godbg_dump.core _fixtures/vars
@@ -75,4 +75,4 @@ godbg core /tmp/godbg_dump.core _fixtures/vars
 
 - 解析器针对 linux/amd64、ELF64 little-endian；NT_FILE 尚未用于 PIE 加载基址重定位；
 - 只保证本教学版 `dump` 生成的 layout 与 Linux 内核标准 core 的共同子集（PT_LOAD、NT_PRSTATUS、NT_PRPSINFO）；浮点/SIMD 寄存器与扩展 note 不在解析范围；
-- core 是只读快照，`continue`/`break`/`set` 等命令必须在 9.2.47 的护栏处明确拒绝。
+- core 是只读快照，`continue`/`break`/`set` 等命令必须在 9.2.34 的护栏处明确拒绝。

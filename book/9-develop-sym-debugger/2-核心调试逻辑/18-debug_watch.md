@@ -19,7 +19,7 @@ watch [-r|-w|-rw] <addr>
   -w, --w      写入时停止
 ```
 
-参数只有一个，且必须能被 `strconv.ParseUint` 解析成地址（十进制、`0x`、`0` 前缀，`cmd/debug/address.go:12`）。写 `watch -w main.counter` 只会得到 `invalid address: ...`：变量名到地址的解析依赖 ch9.2.33 的 DWARF 变量定位链路，`cmd/debug/watch.go:12-13` 的注释写明了这个约定。x86 的数据断点只有"写"和"读写"两种。RWn=`0b10` 是 I/O 端口访问，不是内存读；硬件没有"只读内存"这一档，所以 `-r` 被降级成 `readwrite`（`pkg/service/debugger/debugger.go:198-206`）。
+参数只有一个，且必须能被 `strconv.ParseUint` 解析成地址（十进制、`0x`、`0` 前缀，`cmd/debug/address.go:12`）。写 `watch -w main.counter` 只会得到 `invalid address: ...`：变量名到地址的解析依赖 ch9.2.20 的 DWARF 变量定位链路，`cmd/debug/watch.go:12-13` 的注释写明了这个约定。x86 的数据断点只有"写"和"读写"两种。RWn=`0b10` 是 I/O 端口访问，不是内存读；硬件没有"只读内存"这一档，所以 `-r` 被降级成 `readwrite`（`pkg/service/debugger/debugger.go:198-206`）。
 
 能力边界先摆在这里，后文逐条展开：只接受地址（没有表达式、变量名）；DR7 的 LENn 写死 `0b11`（4 字节窗口），没有 size 参数；不支持只读监视，`-r` 按 `-rw` 处理；最多 4 个（DR0-DR3），第 5 个报 `no free debug register`；栈变量无特殊处理，栈扩容后静默失效；没有列出/清除命令，`breakpoints` 也不列监视点；部分受限内核拒绝写调试寄存器（EIO），见"执行测试"。
 
@@ -56,7 +56,7 @@ Go 的 goroutine 栈按需增长：空间不够时 runtime 分配更大的栈，
 1. **读监视会被运行时污染**——复制过程要读整块旧栈，这不是程序逻辑里的读，命中毫无意义；
 2. **地址会搬家**——监视点绑定的是绝对地址，栈搬走后原地址不再被访问，监视点从此静默失效：不报错，也不再命中。
 
-delve 的裁剪版 tinydbg 曾为此加过一层补偿：在 `runtime.copystack` 的返回地址下哨兵断点，命中时按 goroutine 新的栈顶重算监视地址。godbgv2 没有这层处理——`SetWatchpoint` 收到的就是一个地址，它既不知道这个地址是否落在栈上，也不会跟着栈搬家。实用建议是监视**全局变量或堆上变量**，地址在进程生命周期内不变；栈变量要等变量定位（ch9.2.33）与栈修正一起做。
+delve 的裁剪版 tinydbg 曾为此加过一层补偿：在 `runtime.copystack` 的返回地址下哨兵断点，命中时按 goroutine 新的栈顶重算监视地址。godbgv2 没有这层处理——`SetWatchpoint` 收到的就是一个地址，它既不知道这个地址是否落在栈上，也不会跟着栈搬家。实用建议是监视**全局变量或堆上变量**，地址在进程生命周期内不变；栈变量要等变量定位（ch9.2.20）与栈修正一起做。
 
 #### 4. 调试寄存器怎么读写
 
@@ -208,7 +208,7 @@ func (p *DebuggedProcess) TriggeredWatchpoint(tid int) (*Watchpoint, error) {
 `Continue` 在判断完内部事件（clone/exec/fork、自己发的 SIGSTOP、SIGURG 转发）之后，才检查硬件监视点：
 
 ```go
-		// 硬件监视点命中（ch9.2.26）：SIGTRAP 且 DR6 记录了命中，
+		// 硬件监视点命中（ch9.2.18）：SIGTRAP 且 DR6 记录了命中，
 		// 报告监视点触发（DR6 已在 TriggeredWatchpoint 中清零）
 		if status.Stopped() && status.StopSignal() == syscall.SIGTRAP {
 			if wp, err := p.TriggeredWatchpoint(wpid); err == nil && wp != nil {
@@ -317,7 +317,7 @@ thread 2061737 status: watchpoint 0 triggered at 0x5a5dfc (write)
 			}
 ```
 
-用例里用 `@skip-if` 探测这种内核，探测命中就跳过并记为通过（`testdata/script/ch9.2.26.txt`）：
+用例里用 `@skip-if` 探测这种内核，探测命中就跳过并记为通过（`testdata/script/ch9.2.18.txt`）：
 
 ```text
 @skip-if bash -c 'tmp=$(mktemp); printf "watch -w 0x0\n" > "$tmp"; timeout 10 ./godbg exec _fixtures/watch --init "$tmp" </dev/null 2>&1 | grep -q "hardware watchpoint not supported"; rc=$?; rm -f "$tmp"; exit $rc'
@@ -332,8 +332,8 @@ continue
 `@skip-if` 的语义是"命令退出码为 0 则跳过本用例并视为通过"，所以探测脚本刻意去 grep 那句 EIO 文案；`@set` 现场解析地址而不写死，是因为不同机器的链接地址不同。跑一次：
 
 ```text
-$ bash scripts/smoke.sh ch9.2.26
-smoke: running testdata/script/ch9.2.26.txt
+$ bash scripts/smoke.sh ch9.2.18
+smoke: running testdata/script/ch9.2.18.txt
 smoke: @set ADDR=0x5933d0
 smoke: all passed
 ```

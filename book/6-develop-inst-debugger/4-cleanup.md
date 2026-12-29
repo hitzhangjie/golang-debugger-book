@@ -85,7 +85,7 @@ type State struct {
 // Client 是前端与后端交互的唯一入口。
 //
 // 第6章它由进程内的 debugger 门面（pkg/service/debugger）实现；
-// 第9.2.16节引入 headless RPC 后，本地模式切换为进程内 RPC 客户端，
+// 第9.2.08节引入 headless RPC 后，本地模式切换为进程内 RPC 客户端，
 // cmd/ 下的代码无需任何改动。接口方法随章节推进逐步补充，
 // 第9.1.3节（Service 层设计）冻结完整接口。
 type Client interface {

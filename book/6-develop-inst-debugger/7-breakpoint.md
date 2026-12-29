@@ -33,7 +33,7 @@ breakpoint 1 added at 0x4749e0
 
 添加断点还有一个必须一起处理的副作用：断点处内存里的首字节已经变成 `0xCC`，此时 `disass` 读出来的是 `int3`，指令边界也被破坏了——从下一个字节开始解码，会得到完全不同的指令。所以本节除了 `break`，还要给 `disass` 补上 `--clearall`：反汇编时在数据副本里把断点字节还原成原始指令，让展示结果不受断点影响，用法是 `godbg> disass 0x4749e0 --clearall`。
 
-关于 locspec：本节只支持"指令地址"这一种 locspec。`break "源文件:行号"`、`break "函数名"` 这类源码位置断点，要先借助 DWARF 把源码位置换算成指令地址，属于符号级调试器的能力，我们在 9.2.21~9.2.24 节实现；locspec 的格式定义见 [9.2.19 locspec 解析与地址转换](../9-develop-sym-debugger/2-核心调试逻辑/19-how_locspec_works.md)。
+关于 locspec：本节只支持"指令地址"这一种 locspec。`break "源文件:行号"`、`break "函数名"` 这类源码位置断点，要先借助 DWARF 把源码位置换算成指令地址，属于符号级调试器的能力，我们在 9.2.13~9.2.16 节实现；locspec 的格式定义见 [9.2.11 locspec 解析与地址转换](../9-develop-sym-debugger/2-核心调试逻辑/11-how_locspec_works.md)。
 
 ### 基础知识
 
@@ -124,7 +124,7 @@ import (
 var breakCmd = &cobra.Command{
 	Use:     "break <address>",
 	Short:   "在指定地址添加断点",
-	Long:    `在指定地址添加断点。当前只支持指令地址，源码位置断点将在 ch9.2.22 支持。`,
+	Long:    `在指定地址添加断点。当前只支持指令地址，源码位置断点将在 ch9.2.14 支持。`,
 	Aliases: []string{"b", "breakpoint"},
 	Annotations: map[string]string{
 		cmdGroupAnnotation: cmdGroupBreakpoints,
@@ -181,7 +181,7 @@ Error: peek text, pid: 12345, 0 bytes, error: input/output error
 type Breakpoint struct {
 	ID      uint64 // 断点编号（单调递增，从 1 开始）
 	Addr    uint64 // 断点地址
-	Pos     string // 源码位置（指令级调试暂不支持，ch9.2.22 支持）
+	Pos     string // 源码位置（指令级调试暂不支持，ch9.2.14 支持）
 	Orig    byte   // 断点处原始指令的首字节
 	Enabled bool   // 断点是否启用
 }
@@ -288,7 +288,7 @@ type DebuggedProcess struct {
 type Breakpoint struct {
 	ID      uint64  // 断点编号（单调递增，从 1 开始）
 	Addr    uintptr // 断点地址
-	Pos     string  // 源码位置（指令级调试暂不支持，ch9.2.22 支持）
+	Pos     string  // 源码位置（指令级调试暂不支持，ch9.2.14 支持）
 	Orig    byte    // 断点处原始指令的首字节
 	Enabled bool    // 断点是否启用
 }
@@ -309,7 +309,7 @@ func newBreakPoint(addr uintptr, orig byte, location string) *Breakpoint {
 }
 ```
 
-`bpSeqNo` 是个包级变量，没有加锁：调试命令在会话里是逐条串行执行的，同一时刻只有一个命令在改断点表，因此不需要并发保护；`newBreakPoint` 返回的断点默认 `Enabled` 为 true，这个字段是给后续"启用/禁用断点"这类精细化管理预留的（9.2.21 节）。
+`bpSeqNo` 是个包级变量，没有加锁：调试命令在会话里是逐条串行执行的，同一时刻只有一个命令在改断点表，因此不需要并发保护；`newBreakPoint` 返回的断点默认 `Enabled` 为 true，这个字段是给后续"启用/禁用断点"这类精细化管理预留的（9.2.13 节）。
 
 添加断点的主体是 `AddBreakpoint`：
 
@@ -583,13 +583,13 @@ smoke: all passed
 
 **指令 patch 的其他用途。** 把函数入口首字节替换成跳转或其他指令，可以用来做函数 mock（gomonkey 等测试框架）、性能插桩、软件逆向分析中的代码改写。这些场景和断点用的是同一类技术：先保存原始字节，再 patch，最后负责还原。
 
-**当前实现的边界。** 本节只处理主线程（`p.Process.Pid`）的断点，多线程程序里每个线程的断点需要分别管理，6.18.5 节扩展"多线程断点"时再补齐；`break` 只接受指令地址，符号级断点要等第 9 章；断点创建后目前都是启用状态，还没有禁用/启用、条件断点、临时断点这些能力，它们属于符号级调试器的内容，9.2.21、9.2.23、9.2.24 节再展开。
+**当前实现的边界。** 本节只处理主线程（`p.Process.Pid`）的断点，多线程程序里每个线程的断点需要分别管理，6.18.5 节扩展"多线程断点"时再补齐；`break` 只接受指令地址，符号级断点要等第 9 章；断点创建后目前都是启用状态，还没有禁用/启用、条件断点、临时断点这些能力，它们属于符号级调试器的内容，9.2.13、9.2.15、9.2.16 节再展开。
 
 ### 本节小结
 
 本节实现了指令级调试的断点添加命令 `break`：
 
-- `break <address>` 支持 `0x` 十六进制、十进制、`0` 八进制地址（复用 `parseAddress`），`b`、`breakpoint` 是别名；源码位置断点留到 9.2.21~9.2.24 节；
+- `break <address>` 支持 `0x` 十六进制、十进制、`0` 八进制地址（复用 `parseAddress`），`b`、`breakpoint` 是别名；源码位置断点留到 9.2.13~9.2.16 节；
 - 软件断点的原理是把指令首字节 patch 成 `int 3`（`0xCC`）：先 PEEK 保存原始字节到 `Orig`，再 POKE 写入 `0xCC`，同时登记断点信息；POKE 失败会回滚断点表，保证内存与记录一致；
 - `DebuggedProcess` 增加按地址、按编号两张断点索引：地址索引负责重复添加时的 O(1) 判重、`--clearall` 的按地址还原，以及 `continue`（6.13）命中后还原指令；编号索引供 `clear -n <id>`（6.9）使用；编号从 1 开始单调递增；
 - `api.Client` 增加 `AddBreakpoint`、`DisassembleWithBreakpointCleared`，`api.Breakpoint` 作为服务层值类型（`Addr` 用 `uint64`，平台相关的 `uintptr` 转换由门面和目标层完成）；`debugger` 门面做类型转换、转发与空指针检查；

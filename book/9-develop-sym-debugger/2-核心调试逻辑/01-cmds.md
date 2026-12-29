@@ -2,7 +2,7 @@
 
 在第 5 章《调试器概貌》中，我们分析了调试器的功能性需求、非功能性需求，以及大致的实现方案；第 6 章介绍了指令级调试器的设计实现；第 7 章介绍了与调试器开发紧密相关的 ELF 文件格式、编译器、链接器、加载器的工作原理以及地址换算；第 8 章介绍了 DWARF 如何描述源程序的数据、指令和运行时视图；9.1 节又对现代调试器的整体架构做了介绍。从这一节开始，我们就进入各个调试命令的具体设计与实现。
 
-在开始前，我们再次重申调试器的功能性需求、非功能性需求，以及大致的技术方案。对于列出的完整功能列表，由于篇幅和时间限制，我们没法做到全部实现、逐一介绍，因此会特别说明每项功能计划做到什么程度。配套实现 godbgv2 是一个从零编写、以学习为目的的 Go 符号级调试器，面向 linux/amd64，提供 native backend。后文每个小节都会对应一个 godbgv2 tag（如 `ch9.2.22`），读者可以用 `git checkout` 复现该节完成时的代码。
+在开始前，我们再次重申调试器的功能性需求、非功能性需求，以及大致的技术方案。对于列出的完整功能列表，由于篇幅和时间限制，我们没法做到全部实现、逐一介绍，因此会特别说明每项功能计划做到什么程度。配套实现 godbgv2 是一个从零编写、以学习为目的的 Go 符号级调试器，面向 linux/amd64，提供 native backend。后文每个小节都会对应一个 godbgv2 tag（如 `ch9.2.14`），读者可以用 `git checkout` 复现该节完成时的代码。
 
 为了把“本书是否支持”和“dlv 是否支持”放在一起对照，下面的表格为每条命令列出了两列状态：
 
@@ -29,7 +29,7 @@
 
 | godbg 命令/选项 | 模式 | 计划支持 | dlv是否支持 |
 | --- | --- | --- | --- |
-| `godbg debug/exec/attach` | 本地调试；本地也走进程内 RPC（`net.Pipe`），见 9.2.16 | Y | Y |
+| `godbg debug/exec/attach` | 本地调试；本地也走进程内 RPC（`net.Pipe`），见 9.2.08 | Y | Y |
 | `godbg debug/exec/attach --headless --listen <addr>` | 启动调试服务器，允许调试客户端远程连接（JSON-RPC，基于标准库 `net/rpc/jsonrpc`）；只支持 TCP | Y | Y |
 | `godbg connect <addr>` | 启动调试客户端，连接远程调试服务器；只支持 TCP | Y | Y |
 | `godbg exec/debug --disable-aslr` | 禁用 ASLR 地址随机化；通过 `setarch -R` 实现 | Y | Y |
@@ -38,7 +38,7 @@
 | `godbg --backend=gdb/lldb/rr` | 使用其他调试器后端代替 native backend | N | Y |
 | `godbg --accept-multiclient` | 同一调试服务端接受多个客户端 | N | Y |
 
-> **关于两条 `trace` 命令**：`godbg trace <package> <regexp>` 是顶层命令，定位与 `dlv trace` 相同，都是“编译并运行程序、跟踪匹配正则的函数”；`dlv trace` 还提供 `--follow-calls`（按调用深度跟踪子调用）、`--stack`（输出指定深度的栈）、`--ebpf` 等选项。调试会话内的 `godbg> trace <locspec>` 则是断点族命令，在 locspec 命中的位置设置跟踪点，命中时打印一条位置信息后自动继续，见 9.2.17 和 9.2.25。两者不是同一条命令：本节这里的 `godbg trace` 指顶层命令，调试会话内的 `trace` 见“断点相关操作”。
+> **关于两条 `trace` 命令**：`godbg trace <package> <regexp>` 是顶层命令，定位与 `dlv trace` 相同，都是“编译并运行程序、跟踪匹配正则的函数”；`dlv trace` 还提供 `--follow-calls`（按调用深度跟踪子调用）、`--stack`（输出指定深度的栈）、`--ebpf` 等选项。调试会话内的 `godbg> trace <locspec>` 则是断点族命令，在 locspec 命中的位置设置跟踪点，命中时打印一条位置信息后自动继续，见 9.2.09 和 9.2.17。两者不是同一条命令：本节这里的 `godbg trace` 指顶层命令，调试会话内的 `trace` 见“断点相关操作”。
 
 > ps：为什么这里有不少能力标成了“不计划支持”？
 >

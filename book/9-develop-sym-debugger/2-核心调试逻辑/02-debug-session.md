@@ -18,13 +18,13 @@
 | `godbg exec <prog>` | `Client.Launch(api.KindExec, prog, args, opts)` | 同上 |
 | `godbg debug [dir\|file]` | 先 `go build`，再 `Client.Launch(api.KindDebug, "./"+BuildExecName, …)` | 同上 |
 | `godbg connect <addr>` | `service.WireRemote(addr)`，不创建目标进程 | 同上 |
-| `godbg core <core> <exe>` | `Client.OpenCore(core, exe)`，创建只读符号会话（9.2.47） | `PostRun` → `startDebugSession` |
+| `godbg core <core> <exe>` | `Client.OpenCore(core, exe)`，创建只读符号会话（9.2.34） | `PostRun` → `startDebugSession` |
 
-因此能走到会话的入口是 attach、exec、debug、connect、core 五条；core 是只读会话（9.2.47）。
+因此能走到会话的入口是 attach、exec、debug、connect、core 五条；core 是只读会话（9.2.34）。
 
 需要说明的是：本书早期版本的这一节以 tinydbg（delve 的裁剪版）为示范，新版统一改成 `godbgv2`，后文所有代码、调用链与结论都以 `godbgv2` 为准。
 
-本节与相邻小节有明确分工，避免重复：目标进程的启动与跟踪细节在 9.2.11（attach）、9.2.13（exec）、9.2.14（debug）里讲；`break` 命令背后的 locspec 解析与断点管理在 9.2.19、9.2.21、9.2.22 里讲；`funcs` 的符号层实现见 9.2.32。本节只讲"会话本身"：装配、分发、一次 RPC 往返，以及 headless 模式在装配上的差异（服务端部分留给 9.2.16）。
+本节与相邻小节有明确分工，避免重复：目标进程的启动与跟踪细节在 9.2.03（attach）、9.2.05（exec）、9.2.06（debug）里讲；`break` 命令背后的 locspec 解析与断点管理在 9.2.11、9.2.13、9.2.14 里讲；`funcs` 的符号层实现见 9.2.19。本节只讲"会话本身"：装配、分发、一次 RPC 往返，以及 headless 模式在装配上的差异（服务端部分留给 9.2.08）。
 
 ### 基础知识
 
@@ -91,7 +91,7 @@ main.main
 func main() {
 	go processSignals()
 
-	// ch9.2.16：本地模式也经进程内 RPC 与服务端通信——
+	// ch9.2.08：本地模式也经进程内 RPC 与服务端通信——
 	// 前后端分离的架构边界在传输层，而非进程边界
 	dbg := debugger.New()
 	client, err := service.WireLocal(dbg)
@@ -154,7 +154,7 @@ func NewListenerPipe() (net.Listener, net.Conn, error) {
 
 `listenerPipe` 是一个"只有一条连接"的 `net.Listener`：`Accept` 从带缓冲的 channel 里取那唯一一条连接，取完就阻塞；`Addr()` 返回占位地址 `pipeAddr`（`Network()` 与 `String()` 都是 `"pipe"`）。这里不需要地址，因为客户端根本不用拨号——它拿到的 `cli` 就是管道的另一端。
 
-headless 分支的唯一区别是 `main.go` 里的那个闭包：`net.Listen` 拿到 TCP 监听器，`rpc.Accept(rpc.NewServer(dbg), ln)` 阻塞地服务所有入连接。这一段值得留到 9.2.16 展开，本节只需要知道它复用了同一个 `dbg` 门面、同一套 `serverImpl` 方法与同一份消息对。
+headless 分支的唯一区别是 `main.go` 里的那个闭包：`net.Listen` 拿到 TCP 监听器，`rpc.Accept(rpc.NewServer(dbg), ln)` 阻塞地服务所有入连接。这一段值得留到 9.2.08 展开，本节只需要知道它复用了同一个 `dbg` 门面、同一套 `serverImpl` 方法与同一份消息对。
 
 #### 入口命令：先建目标，再开会话
 
@@ -504,7 +504,7 @@ func (c *Client) CreateBreakpoint(loc, cond, name string) ([]api.Breakpoint, err
 
 ```go
 // CreateBreakpointArgs/CreateBreakpointReply 对应
-// api.Client.CreateBreakpoint（ch9.2.22）
+// api.Client.CreateBreakpoint（ch9.2.14）
 type CreateBreakpointArgs struct {
 	Loc  string
 	Cond string
@@ -648,7 +648,7 @@ for _, fn := range fns {
 }
 ```
 
-对应的 RPC 是 `Debugger.ListFunctions`，请求体是空的 `ListFunctionsArgs{}`，响应体是 `ListFunctionsReply{Fns []api.Function}`。这里没有分页、没有迭代器、没有"先返回前 100 个再拉下一页"的流式接口——一次调用返回完整快照，过滤放在客户端。这正是铁律 3 的直观体现，也是 `ListFunctions` 被当作 9.2.01 这一节（"api 增加符号层能力入口"）代表方法的原因。
+对应的 RPC 是 `Debugger.ListFunctions`，请求体是空的 `ListFunctionsArgs{}`，响应体是 `ListFunctionsReply{Fns []api.Function}`。这里没有分页、没有迭代器、没有"先返回前 100 个再拉下一页"的流式接口——一次调用返回完整快照，过滤放在客户端。这正是铁律 3 的直观体现，也是 `ListFunctions` 被当作 9.2.02 这一节（"api 增加符号层能力入口"）代表方法的原因。
 
 把这几次调用整理成一张对照表，`api.Client` 的一个方法如何落到 RPC 就一目了然：
 
@@ -671,7 +671,7 @@ for _, fn := range fns {
 - **没有多客户端**。代码里没有 `--accept-multiclient` 之类的开关，没有客户端注册表，也没有会话隔离。`rpc.Accept` 确实会为每个入连接起一个协程服务，但所有连接共享同一个 `debugger.Debugger`，因此不能当作多人联合调试特性来用。
 - **没有 DAP**。没有 `godbg dap`，也没有任何 DAP 编解码；VSCode 集成不在这一版的范围内。
 
-除此之外，还有一些"小一号"的边界，写在这里免得读者试了半天找不到：`core` 已经是可用的只读会话（9.2.47），写操作会被护栏拒绝；没有 `--allow-non-terminal-interactive`、`--redirect` 这类 dlv 选项；没有 `restart` 命令（目标层保留了 `Command`/`Args` 字段，命令层只实现了 `debug` 专用的 `rebuild`）；补全器只补命令名与别名，不补函数名、变量名（第5.4节讨论的补全能力只落地了一部分）；命令历史只存在内存里、不落盘；命令参数按空格切分，不支持引号。
+除此之外，还有一些"小一号"的边界，写在这里免得读者试了半天找不到：`core` 已经是可用的只读会话（9.2.34），写操作会被护栏拒绝；没有 `--allow-non-terminal-interactive`、`--redirect` 这类 dlv 选项；没有 `restart` 命令（目标层保留了 `Command`/`Args` 字段，命令层只实现了 `debug` 专用的 `rebuild`）；补全器只补命令名与别名，不补函数名、变量名（第5.4节讨论的补全能力只落地了一部分）；命令历史只存在内存里、不落盘；命令参数按空格切分，不支持引号。
 
 ### 本节小结
 
@@ -681,4 +681,4 @@ for _, fn := range fns {
 2. **会话本身只是一个循环加一棵命令树。** `DebugSession.Start` 分流出 `--init` 批量回放与交互 REPL（后者才创建 `liner`，以避免 `SIGTTOU`），每行输入经 `SetArgs` + `ExecuteC` 分发到具体命令的 `RunE`，`resetFlags` 负责让 pflag 回到默认状态；`exit` → `Stop` → 退出栈 → `debug.Cleanup` 是正常的收尾路径，而 Ctrl+C/Ctrl+D 目前会 panic，属于待修的已知问题。
 3. **每条命令都是一次完整 RPC 往返。** `break main.main` 依次经过 locspec 解析、`Client.CreateBreakpoint`、`rpc.Client.Call`、JSON-RPC 编解码、`serverImpl`、`debugger` 门面、`proc.Target`、`target` 的 `PTRACE_POKETEXT`，再把 `[]api.Breakpoint` 原路带回；本地模式与 headless 模式的差别只在传输介质，协议、消息对、服务端方法完全共用。
 
-理解了这条主线和它的边界，再去看 9.2.11 起的各个命令实现，就会发现它们都只是在"命令层的一次调用"与"目标层的一次 ptrace"之间填充中间层——而会话循环、装配方式、RPC 往返这三件事，本节已经讲完了。
+理解了这条主线和它的边界，再去看 9.2.03 起的各个命令实现，就会发现它们都只是在"命令层的一次调用"与"目标层的一次 ptrace"之间填充中间层——而会话循环、装配方式、RPC 往返这三件事，本节已经讲完了。
