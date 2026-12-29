@@ -88,7 +88,7 @@
   * [9.2 核心调试逻辑](9-develop-sym-debugger/2-核心调试逻辑/README.md)
     * [9.2.00 核心调试命令](9-develop-sym-debugger/2-核心调试逻辑/00-cmds.md)
     * [9.2.01 打开调试会话](9-develop-sym-debugger/2-核心调试逻辑/01-debug-session.md)
-    * [9.2.11 godbg attach](9-develop-sym-debugger/2-核心调试逻辑/11-tinydbg_attach.md)
+    * [9.2.11 godbg attach](9-develop-sym-debugger/2-核心调试逻辑/11-godbg_attach.md)
     * [9.2.12 godbg attach+waitfor](9-develop-sym-debugger/2-核心调试逻辑/12-tinydbg_attach_waitfor.md)
     * [9.2.13 godbg exec](9-develop-sym-debugger/2-核心调试逻辑/13-tinydbg_exec.md)
     * [9.2.14 godbg debug](9-develop-sym-debugger/2-核心调试逻辑/14-tinydbg_debug.md)
