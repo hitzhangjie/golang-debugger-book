@@ -106,7 +106,7 @@ func (t *Target) EvalCondition(expr string) (bool, error) {
 
 ### 执行测试
 
-调试目标是 `_fixtures/loop`（`-N -l` 构建，非 PIE），`main.go:16` 为循环体的 `fmt.Printf`，落在 `0x4b3971`；源码绝对路径前缀以 `…` 省略。这里刻意用循环体而非函数入口，理由见 9.2.21。
+调试目标是 `_fixtures/loop`（`-N -l` 构建，非 PIE），`main.go:16` 为循环体的 `fmt.Printf`，落在 `0x4b3971`；源码绝对路径前缀以 `…` 省略。这里刻意用循环体而非函数入口，理由见 9.2.13。
 
 条件在第三轮才成立，前两轮自动越过：
 
@@ -141,8 +141,8 @@ godbg> break main.go:28 if pt.X == 1        # 换 _fixtures/vars
 Error: breakpoint 1 condition "pt.X == 1" eval error: variable "pt" has composite type main.Point, not supported in condition (教学版能力边界)
 ```
 
-自动化兜底：`./scripts/smoke.sh ch9.2.23` 输出 `smoke: running testdata/script/ch9.2.23.txt` 后以 `smoke: all passed` 结束（覆盖 `break … if`、`hit:1`、`condition 1 1 == 2`、`not satisfied, auto continue`、SIGINT 收尾与清条件）；`go test ./pkg/proc -run TestEvalCondition` 用表驱动覆盖 `1 == 1`、`1 == 2`、`1 + 1`（报错）、`i == 5` 等用例。
+自动化兜底：`./scripts/smoke.sh ch9.2.15` 输出 `smoke: running testdata/script/ch9.2.15.txt` 后以 `smoke: all passed` 结束（覆盖 `break … if`、`hit:1`、`condition 1 1 == 2`、`not satisfied, auto continue`、SIGINT 收尾与清条件）；`go test ./pkg/proc -run TestEvalCondition` 用表驱动覆盖 `1 == 1`、`1 == 2`、`1 + 1`（报错）、`i == 5` 等用例。
 
 ### 本节小结
 
-条件断点没有新增任何物理机制：`Cond` 是逻辑断点上的字符串，`EvalCondition` 是求值器的一个布尔出口，真正的新逻辑只有 `checkAutoResume` 里那几行"不满足就 `passOverStop` 再 `continue`"。这让后端保持简单、求值器可复用，代价是自动续跑属于客户端行为（其他 RPC 客户端拿到的是原始停止），并且 `hit` 会包含被条件过滤掉的命中。表达式边界也很硬：只有基础类型之间的比较与逻辑运算，字符串、map、切片一律报错——这是求值器（9.2.18）的教学子集在条件场景下的直接投影。
+条件断点没有新增任何物理机制：`Cond` 是逻辑断点上的字符串，`EvalCondition` 是求值器的一个布尔出口，真正的新逻辑只有 `checkAutoResume` 里那几行"不满足就 `passOverStop` 再 `continue`"。这让后端保持简单、求值器可复用，代价是自动续跑属于客户端行为（其他 RPC 客户端拿到的是原始停止），并且 `hit` 会包含被条件过滤掉的命中。表达式边界也很硬：只有基础类型之间的比较与逻辑运算，字符串、map、切片一律报错——这是求值器（9.2.10）的教学子集在条件场景下的直接投影。

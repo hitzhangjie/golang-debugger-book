@@ -14,14 +14,14 @@ Usage:
   godbg attach <pid> [--waitfor] [flags]
 
 Flags:
-      --waitfor   等待目标进程出现后再跟踪（ch9.2.12）
+      --waitfor   等待目标进程出现后再跟踪（ch9.2.04）
 ```
 
 这个开关的语义比“按名字等进程”窄得多，有三点先说清楚：
 
 - 等待对象是调用方给出的**确定 pid**，不是进程名、也不是名字前缀。想等“某个名字的程序”，得先在 shell 侧用 `pgrep -x name` 之类把 pid 算出来；
 - 只有 `attach` 有它（`cmd/attach.go:56`）。`exec`、`debug` 自己创建进程，“等进程出现”对它们没有意义；
-- 等到之后走的还是 9.2.11 那套 attach：`PTRACE_ATTACH` 接管全部线程，停止原因是 `SIGSTOP`。
+- 等到之后走的还是 9.2.03 那套 attach：`PTRACE_ATTACH` 接管全部线程，停止原因是 `SIGSTOP`。
 
 不带 `--waitfor` 时，目标不存在就直接失败（`Error: process 999999 not existed`，来自目标层的 `checkPid`）；`--waitfor` 就是把这个“立刻失败”换成“等到出现再试”。
 
@@ -50,7 +50,7 @@ func processExists(pid int) bool {
 
 ```go
 // cmd/attach.go:28-34
-// --waitfor：目标进程可能尚未启动，轮询等待其出现（ch9.2.12）
+// --waitfor：目标进程可能尚未启动，轮询等待其出现（ch9.2.04）
 if waitfor, _ := cmd.Flags().GetBool("waitfor"); waitfor {
 	fmt.Printf("waiting for process %d to appear...\n", pid)
 	for !processExists(pid) {
@@ -59,7 +59,7 @@ if waitfor, _ := cmd.Flags().GetBool("waitfor"); waitfor {
 }
 ```
 
-两个细节。一是那句 `waiting for ...` 打在循环**外面**，即使目标已经存在也会先打印一行再立刻继续，从输出上分不清“等了多久”，只能看到“等过”。二是 `GetBool` 的错误被丢掉了：flag 在 `init()` 里注册、名字写死，取不到只可能是编程错误，命令层不值得为此加错误分支。注册同样朴素：`attachCmd.Flags().Bool("waitfor", false, "等待目标进程出现后再跟踪（ch9.2.12）")`（`cmd/attach.go:56`）。
+两个细节。一是那句 `waiting for ...` 打在循环**外面**，即使目标已经存在也会先打印一行再立刻继续，从输出上分不清“等了多久”，只能看到“等过”。二是 `GetBool` 的错误被丢掉了：flag 在 `init()` 里注册、名字写死，取不到只可能是编程错误，命令层不值得为此加错误分支。注册同样朴素：`attachCmd.Flags().Bool("waitfor", false, "等待目标进程出现后再跟踪（ch9.2.04）")`（`cmd/attach.go:56`）。
 
 #### 2. 等待发生在发起请求之前
 

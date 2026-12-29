@@ -1,8 +1,8 @@
 ## 从 locspec 到源码：LineToPC 与源码列表
 
-本节由 tag `ch9.2.20`（commit `b605fcf`）追溯。这个提交只动了两个文件、63 行：`pkg/dwarf/line.go` 增加 `LineToPC`（+12），`pkg/proc/source.go` 新增行号表获取、`LineToPC` 封装与源码读取（+51）。**反汇编相关代码一行未改**——`disass` 命令、`pkg/target/disassemble.go`、`x86asm` 解码都是第 6 章 6.6 的交付物。
+本节由 tag `ch9.2.12`（commit `b605fcf`）追溯。这个提交只动了两个文件、63 行：`pkg/dwarf/line.go` 增加 `LineToPC`（+12），`pkg/proc/source.go` 新增行号表获取、`LineToPC` 封装与源码读取（+51）。**反汇编相关代码一行未改**——`disass` 命令、`pkg/target/disassemble.go`、`x86asm` 解码都是第 6 章 6.6 的交付物。
 
-所以本节不写反汇编器，而写它旁边那条更基础、也更容易被忽略的链路：**源码位置 ↔ 指令地址**。一条是正向的 `PCToLine`（地址 → 文件:行号），第 8 章解析行号表时已经具备；另一条是本节新增的反向 `LineToPC`（文件:行号 → 地址）。有了这一对，`list [loc]` 才能把 `main.go:16` 这样的输入变成一条可下断点、可展示的地址，并把该行上下各 5 行源码连同 `=>` 标注一起还给前端。文件名沿用 `20-debug_disassemble.md` 只是历史原因，不随标题改；旧稿以 tinydbg 的 `disassemble` 为主角，本版按 tag 的实际交付物重新定主题。
+所以本节不写反汇编器，而写它旁边那条更基础、也更容易被忽略的链路：**源码位置 ↔ 指令地址**。一条是正向的 `PCToLine`（地址 → 文件:行号），第 8 章解析行号表时已经具备；另一条是本节新增的反向 `LineToPC`（文件:行号 → 地址）。有了这一对，`list [loc]` 才能把 `main.go:16` 这样的输入变成一条可下断点、可展示的地址，并把该行上下各 5 行源码连同 `=>` 标注一起还给前端。文件名沿用 `12-debug_disassemble.md` 只是历史原因，不随标题改；旧稿以 tinydbg 的 `disassemble` 为主角，本版按 tag 的实际交付物重新定主题。
 
 ### 实现目标
 
@@ -86,7 +86,7 @@ func (lt *LineTable) LineForPC(pc uint64) (file string, line int, err error) {
 正向是函数，反向就得在多值里挑一个。`LineToPC` 的约定是**返回行表中的第一条命中**（`pkg/dwarf/line.go:50-57`）：
 
 ```go
-// LineToPC 返回文件 file 行号 line 对应的首个地址（ch9.2.20）。
+// LineToPC 返回文件 file 行号 line 对应的首个地址（ch9.2.12）。
 // 文件匹配采用后缀匹配（行号表中的路径可能带编译目录前缀）。
 func (lt *LineTable) LineToPC(file string, line int) (uint64, error) {
 	for _, row := range lt.rows {
@@ -219,7 +219,7 @@ case ls.Offset != 0:
 	return []uint64{addr}, nil
 ```
 
-`file:line` 分支是纯反查；`+N/-N` 分支是"读当前 PC → 正向查行 → 行号加偏移 → 再反查"，一个来回。locspec 的字符串解析（`pkg/locspec.Parse`）与其余分支见 [9.2.19](19-how_locspec_works.md)，这里不重复。
+`file:line` 分支是纯反查；`+N/-N` 分支是"读当前 PC → 正向查行 → 行号加偏移 → 再反查"，一个来回。locspec 的字符串解析（`pkg/locspec.Parse`）与其余分支见 [9.2.11](11-how_locspec_works.md)，这里不重复。
 
 `Target.LineToPC` 本身只是薄封装，解析与缓存都在 `BinaryInfo` 上（`pkg/proc/source.go:42-53`）：
 
@@ -376,7 +376,7 @@ PASS
 ok  	github.com/hitzhangjie/godbgv2/pkg/proc	0.003s
 ```
 
-`godbgv2` 没有 `ch9.2.20` 的冒烟脚本（`testdata/script/` 下没有对应文件）：本节的交付物是行表反查与源码切片，端到端行为已由上面的回放覆盖，纯切片逻辑用单测断言更直接。
+`godbgv2` 没有 `ch9.2.12` 的冒烟脚本（`testdata/script/` 下没有对应文件）：本节的交付物是行表反查与源码切片，端到端行为已由上面的回放覆盖，纯切片逻辑用单测断言更直接。
 
 ### 本节小结
 
@@ -386,4 +386,4 @@ ok  	github.com/hitzhangjie/godbgv2/pkg/proc	0.003s
 
 边界清单（都是命令行上会直接撞到的行为）：`+0` 因 `Offset != 0` 不成立而不可用；`-N` 必须写成 `-- -N`；`file` 参数是后缀匹配，`in.go` 会命中 `main.go`；`/regexp/` 多命中时 `list` 报歧义（`break` 则会为每个地址建断点）；`+N` 用 `currentPC`（当前 OS 线程），无参 `list` 用选择感知的 `Target.Registers()`，选中 goroutine 时两者可能不同源；源码路径不做替换，文件移动即报错。
 
-前向关系：locspec 的解析与地址转换在 [9.2.19](19-how_locspec_works.md)；行号表的解析（`ParseLine`、`is_stmt`、同址去重）在第 8 章 [行号表](../../8-dwarf/5-other/2-lineno-table.md)；地址到手之后的解码与打印在 [6.6 反汇编](../../6-develop-inst-debugger/6-disassemble.md)。本节把"源码位置"与"指令地址"接上，`list` 和后续的 `break` 才有共同的地基。
+前向关系：locspec 的解析与地址转换在 [9.2.11](11-how_locspec_works.md)；行号表的解析（`ParseLine`、`is_stmt`、同址去重）在第 8 章 [行号表](../../8-dwarf/5-other/2-lineno-table.md)；地址到手之后的解码与打印在 [6.6 反汇编](../../6-develop-inst-debugger/6-disassemble.md)。本节把"源码位置"与"指令地址"接上，`list` 和后续的 `break` 才有共同的地基。

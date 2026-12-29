@@ -2,7 +2,7 @@
 
 ### 实现目标
 
-`godbg exec <prog> [args...]` 把一个已经构建好的可执行程序拉起来，一起手就把它停住，交给调试会话。与 9.2.11/9.2.12 的 attach 相比，这里不需要“等”谁：进程是调试器自己创建的子进程。
+`godbg exec <prog> [args...]` 把一个已经构建好的可执行程序拉起来，一起手就把它停住，交给调试会话。与 9.2.03/9.2.04 的 attach 相比，这里不需要“等”谁：进程是调试器自己创建的子进程。
 
 ```bash
 $ ./godbg exec --help
@@ -92,7 +92,7 @@ if opts != nil && opts.DisableASLR {
 
 #### 4. 关于 tag
 
-tag `ch9.2.13`（`0b1c7c0`）是**空提交**：`git diff-tree` 显示零个文件改动，提交的 tree 与父提交完全相同。exec 的启动链路在 6.1 就已落地，`--` 透传也在 6.1 的“向被调试程序传递参数”一小节讲过，这个 tag 只是给书稿挂节用。所以本节没有新增代码，写的是 tag 那棵树里已有的实现（行号以 master 为准，`process.go`、`debugger.go` 在 tag 之后有增补）。
+tag `ch9.2.05`（`0b1c7c0`）是**空提交**：`git diff-tree` 显示零个文件改动，提交的 tree 与父提交完全相同。exec 的启动链路在 6.1 就已落地，`--` 透传也在 6.1 的“向被调试程序传递参数”一小节讲过，这个 tag 只是给书稿挂节用。所以本节没有新增代码，写的是 tag 那棵树里已有的实现（行号以 master 为准，`process.go`、`debugger.go` 在 tag 之后有增补）。
 
 ### 执行测试
 
@@ -133,4 +133,4 @@ godbg> threads
 
 exec 自己创建进程：命令层把 `--` 之后的参数用 `args[1:]` 交给 `Client.Launch(KindExec, ...)`，门面转 `target.NewDebuggedProcess`，目标层用带 `Ptrace` 的 `exec.Command` 启动，等 post-exec 的 `SIGTRAP` 停住，再把主线程和四个 TRACE 选项安排好。
 
-`--disable-aslr` 经 `setarch x86_64 -R` 实现，代价是多一段“放行 setarch、等 `PTRACE_EVENT_EXEC`”的处理；没有 tty/redirect/wd/continue。tag `ch9.2.13` 是空提交。下一节 debug 在 exec 前面加一步 go build。
+`--disable-aslr` 经 `setarch x86_64 -R` 实现，代价是多一段“放行 setarch、等 `PTRACE_EVENT_EXEC`”的处理；没有 tty/redirect/wd/continue。tag `ch9.2.05` 是空提交。下一节 debug 在 exec 前面加一步 go build。

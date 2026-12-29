@@ -1,12 +1,12 @@
 ## Breakpoint - part4: 查询、清理与开关断点
 
-[9.2.22](./22-debug_breakpoint_part2.md) 把「下断点 → 继续执行 → 命中停下 → 再继续越过」这条链路从命令层一直讲到了 `ptrace`：`break` 把 locspec 解析成地址、在地址上写 `0xCC`，`continue` 负责恢复线程并符号化地展示命中位置。断点建起来之后还剩三件事：**看**（有哪些断点、各命中几次、哪个被关了）、**删**（删一个或全删）、**开关**（临时让断点失效但保留它）。本节讲这四条命令：`breakpoints`、`clear`、`clearall`、`toggle`。
+[9.2.14](./14-debug_breakpoint_part2.md) 把「下断点 → 继续执行 → 命中停下 → 再继续越过」这条链路从命令层一直讲到了 `ptrace`：`break` 把 locspec 解析成地址、在地址上写 `0xCC`，`continue` 负责恢复线程并符号化地展示命中位置。断点建起来之后还剩三件事：**看**（有哪些断点、各命中几次、哪个被关了）、**删**（删一个或全删）、**开关**（临时让断点失效但保留它）。本节讲这四条命令：`breakpoints`、`clear`、`clearall`、`toggle`。
 
-范围先如实交代。`toggle` 是 tag `ch9.2.24` 的增量：`git show ch9.2.24 --stat` 的代码增量集中在 `cmd/debug/toggle.go`、`pkg/proc/breakpoints.go` 里的 `ToggleBreakpoint`、`api.Client` 契约与门面转发，另加冒烟脚本 `testdata/script/ch9.2.24.txt`；`breakpoints`/`clear`/`clearall` 的命令层早在 [6.8 `breakpoints`](../../6-develop-inst-debugger/8-breakpoints.md)、[6.9 `clear`](../../6-develop-inst-debugger/9-clear.md)、[6.10 `clearall`](../../6-develop-inst-debugger/10-clearall.md) 就实现了。所以本节不重写这三条命令，只做符号级接线与语义补充，补第 6 章讲不到的两件事（`break`/`continue` 全链路不重复，见 9.2.22）：
+范围先如实交代。`toggle` 是 tag `ch9.2.16` 的增量：`git show ch9.2.16 --stat` 的代码增量集中在 `cmd/debug/toggle.go`、`pkg/proc/breakpoints.go` 里的 `ToggleBreakpoint`、`api.Client` 契约与门面转发，另加冒烟脚本 `testdata/script/ch9.2.16.txt`；`breakpoints`/`clear`/`clearall` 的命令层早在 [6.8 `breakpoints`](../../6-develop-inst-debugger/8-breakpoints.md)、[6.9 `clear`](../../6-develop-inst-debugger/9-clear.md)、[6.10 `clearall`](../../6-develop-inst-debugger/10-clearall.md) 就实现了。所以本节不重写这三条命令，只做符号级接线与语义补充，补第 6 章讲不到的两件事（`break`/`continue` 全链路不重复，见 9.2.14）：
 
 后端换成符号级的**逻辑断点表**以后，同样三条命令的调用链与语义变化；清理、开关断点时，逻辑记录、物理补丁、线程 PC 三者如何配合。
 
-物理层的「还原指令 + 回退 PC」在 [6.18.5 断点移除](../../6-develop-inst-debugger/18-multithread/5-breakpoint.md) 已从头拆过，本节只引用结论，不再重讲 `ptrace`；`break` 的创建与 `continue` 的命中判定见 [9.2.22](./22-debug_breakpoint_part2.md)，条件见 [9.2.23](./23-debug_breakpoint_part3.md)。本节代码路径相对 godbgv2 仓库根目录；代码块为控制篇幅删去了与主线无关的语句。
+物理层的「还原指令 + 回退 PC」在 [6.18.5 断点移除](../../6-develop-inst-debugger/18-multithread/5-breakpoint.md) 已从头拆过，本节只引用结论，不再重讲 `ptrace`；`break` 的创建与 `continue` 的命中判定见 [9.2.14](./14-debug_breakpoint_part2.md)，条件见 [9.2.15](./15-debug_breakpoint_part3.md)。本节代码路径相对 godbgv2 仓库根目录；代码块为控制篇幅删去了与主线无关的语句。
 
 ### 实现目标
 
@@ -33,7 +33,7 @@ toggle：     Client.ToggleBreakpoint(id) → Debugger.ToggleBreakpoint → Targ
 
 断点编号由 `pkg/target/breakpoint.go:21` 的包级 `bpSeqNo` 分配：`newBreakPoint` 里 `bpSeqNo++` 后赋给物理断点，逻辑断点建点时复用同一编号。编号从 1 开始、只增不减，`clear`/`clearall` 都不回收，下一次 `break` 拿到更大的号。
 
-要特别记住：**逻辑编号与物理编号不是永远相等**。`continue` 越过断点时会「还原 → 回退 → 单步 → 重打补丁」（9.2.22），重打由 `AddBreakpoint` 分配新的物理编号，逻辑记录原地不动。于是物理层出现「同一个地址、新的物理 ID」，这是 `clear` 实现里一个必须绕开的坑。四条命令对三个层次的影响可以并排看：
+要特别记住：**逻辑编号与物理编号不是永远相等**。`continue` 越过断点时会「还原 → 回退 → 单步 → 重打补丁」（9.2.14），重打由 `AddBreakpoint` 分配新的物理编号，逻辑记录原地不动。于是物理层出现「同一个地址、新的物理 ID」，这是 `clear` 实现里一个必须绕开的坑。四条命令对三个层次的影响可以并排看：
 
 | 操作 | 逻辑记录 `t.bps` | 物理补丁 `dbp.Breakpoints` | 线程 PC 回退 | 编号 |
 |---|---|---|---|---|
@@ -75,7 +75,7 @@ for _, b := range bps {
 输出一行一个断点，字段顺序固定为「编号、地址、位置、可选字段」。几个容易看漏的细节：
 
 - `loc:` 打印的不是创建时写的 locspec 原文（那在 `api.Breakpoint.Loc`，这条命令没输出），而是 `Pos`。`Pos` 由门面 `toAPIBreakpoint` 用 `PCToLine` 的结果拼成，所以是**绝对路径 + 行号**，例如 `.../examples/debuggee/loop/main.go:13`；建点时 `PCToLine` 失败则 `File` 为空、`Pos` 也为空，这一行会以 `loc:` 结尾。
-- `name:` 不加引号，`cond:` 用 `%q` 加引号，`hit:` 只在计数大于 0 时出现，`disabled` 只在 `Enabled=false` 时出现，`tracepoint` 是 `Kind` 里带 `TracepointBreakpoint` 的标记（9.2.25）。
+- `name:` 不加引号，`cond:` 用 `%q` 加引号，`hit:` 只在计数大于 0 时出现，`disabled` 只在 `Enabled=false` 时出现，`tracepoint` 是 `Kind` 里带 `TracepointBreakpoint` 的标记（9.2.17）。
 - 空列表不是静默成功，而是明确打印 `no breakpoints`。
 
 排序与编号。命令层注释说「已按编号升序排列」，但这段代码自身没有排序动作；顺序来自 `Target.Breakpoints()` 对 `t.bps` 的追加顺序，而编号由 `bpSeqNo` 单调递增，创建顺序与编号顺序一致。真正显式 `sort.Sort` 的是物理层的 `DebuggedProcess.ListBreakpoints()`（`pkg/target/breakpoint.go:225-238`），但命令走的不是它——物理视图没有 `name/cond/hit/disabled` 这些用户语义。**同一套「列出断点」在两层各有一个方法，返回类型也不同**（`[]*proc.Breakpoint` 与 `[]api.Breakpoint`），读的是逻辑表才能看到开关状态。
@@ -102,7 +102,7 @@ godbg> breakpoints
 breakpoint[1] addr:0x4b3940, loc:.../loop/main.go:13, name:mainbp, cond:"1 == 1", hit:1, disabled
 ```
 
-`hit:1` 来自 9.2.23：`Debugger.Continue` 返回后，如果停止线程的 `PC-1` 落在某个逻辑断点上，就调 `Target.NoteBreakpointHit` 累加一次（`debugger.go:323-341`）。`breakpoints` 只是把这几个字段按固定顺序拼出来，不做任何计算。
+`hit:1` 来自 9.2.15：`Debugger.Continue` 返回后，如果停止线程的 `PC-1` 落在某个逻辑断点上，就调 `Target.NoteBreakpointHit` 累加一次（`debugger.go:323-341`）。`breakpoints` 只是把这几个字段按固定顺序拼出来，不做任何计算。
 
 ### 代码实现: `clear` 与 `clearall`
 
@@ -155,7 +155,7 @@ func (t *Target) ClearBreakpoint(id uint64) (*Breakpoint, error) {
 三步值得逐条看：
 
 1. **先摘逻辑记录与 Breaklet**。`removeBreakpoint` 保持其余断点的相对顺序，`removeBreaklet` 只摘归属该逻辑编号的单元。
-2. **地址上还有别的重叠单元就不动物理断点**。物理指令只有一份 `0xCC`，别的逻辑断点还靠它命中；这与 9.2.21 的 Breaklet 模型一致。
+2. **地址上还有别的重叠单元就不动物理断点**。物理指令只有一份 `0xCC`，别的逻辑断点还靠它命中；这与 9.2.13 的 Breaklet 模型一致。
 3. **物理断点按地址找，不按逻辑编号找**。原因就是前面说的「重打补丁换物理 ID」；代码注释写得很直白：`continue` 越过断点后物理编号会变，逻辑编号不变。若按逻辑 ID 查 `BreakpointsByID`，大概率查不到，物理补丁就漏还原了。若地址上已经没有物理断点（例如断点早已被 `toggle` 关掉），`ok=false` 直接返回，逻辑记录照样删掉——实测「先 `toggle 1` 再 `clear -n 1`」输出 `cleared`，随后 `breakpoints` 为空。
 
 第二跳在物理层，`DebuggedProcess.ClearBreakpoint` 做「回退 PC → 还原指令」（**file：pkg/target/breakpoint.go:96-114**）：
@@ -200,7 +200,7 @@ func (t *Target) ClearAll() error {
 
 ### 代码实现: `toggle`
 
-`toggle` 是 `ch9.2.24` 唯一新增的命令，形态是 `toggle <breakpoint>`，编号走**位置参数**，与 `clear` 的 flag 形态相反。命令层（**file：cmd/debug/toggle.go:28-63**）：
+`toggle` 是 `ch9.2.16` 唯一新增的命令，形态是 `toggle <breakpoint>`，编号走**位置参数**，与 `clear` 的 flag 形态相反。命令层（**file：cmd/debug/toggle.go:28-63**）：
 
 ```go
 id, err := strconv.ParseUint(args[0], 10, 64) // 参数个数校验从略
@@ -261,7 +261,7 @@ return nil
 
 完整回放见「执行测试」。关掉 1 号后 `continue` 没有在 `main.main` 入口停下，而是直达 2 号断点，说明物理 `0xCC` 确实被还原、断点不再命中；重新开启后 `disabled` 消失，2 号的 `hit:1` 也证明命中计数与开关状态互不干扰。另一个实测更能说明 PC 回退：线程停在 `main.main` 断点上（`pc: 0x4b3941`）时 `toggle 1` 关闭再打开，`continue` 会再次命中同一断点，`hit` 从 1 变成 2——若关闭时没有回退 PC，恢复执行会从 `0x4b3941` 开始，跳过入口指令。
 
-**已知缺口：`toggle` 不清理重叠 Breaklet。** 关闭路径只做「按地址取物理断点 → 还原」，没有像 `Target.ClearBreakpoint` 那样检查 `len(t.breaklets[bp.Addr]) > 0`。如果该地址上还存在别的逻辑断点（共用同一个物理补丁，9.2.21 用 Breaklet 登记），`toggle` 会把共享的 `0xCC` 一并还原，而那些逻辑断点仍是 `Enabled=true`。`breakpoints` 会显示它们可用，实际却不会命中。用户断点之间不允许重叠、重复 `break` 会复用同一逻辑断点，所以纯手动场景不容易踩到；但模型上这是一个明确的不一致，目前未修。本节如实标出，不把 `toggle` 说成 `clear` 的完整替代。
+**已知缺口：`toggle` 不清理重叠 Breaklet。** 关闭路径只做「按地址取物理断点 → 还原」，没有像 `Target.ClearBreakpoint` 那样检查 `len(t.breaklets[bp.Addr]) > 0`。如果该地址上还存在别的逻辑断点（共用同一个物理补丁，9.2.13 用 Breaklet 登记），`toggle` 会把共享的 `0xCC` 一并还原，而那些逻辑断点仍是 `Enabled=true`。`breakpoints` 会显示它们可用，实际却不会命中。用户断点之间不允许重叠、重复 `break` 会复用同一逻辑断点，所以纯手动场景不容易踩到；但模型上这是一个明确的不一致，目前未修。本节如实标出，不把 `toggle` 说成 `clear` 的完整替代。
 
 ### 执行测试
 
@@ -326,15 +326,15 @@ breakpoint 1 at 0x4b3940 cleared
 
 最后一行不是笔误：`clear` 只读 `-n`，位置参数 `2` 被忽略，默认值 1 生效。这条命令的 `Use` 行因此写成 `clear -n <id>`，读者照抄才不会误删。
 
-回归用仓库的冒烟脚本 `testdata/script/ch9.2.24.txt` 覆盖。脚本内容是：`break main.main`、`break main.go:16`、`toggle 1`（断言 `breakpoint 1 disabled`）、`breakpoints`（断言 1 号带 `disabled`、2 号仍在列表）、`continue`（断言停在 `main.go:16`）、`toggle 1`（断言 `enabled`）、`breakpoints`（断言 1 号不再有 `disabled`）。实跑结果：
+回归用仓库的冒烟脚本 `testdata/script/ch9.2.16.txt` 覆盖。脚本内容是：`break main.main`、`break main.go:16`、`toggle 1`（断言 `breakpoint 1 disabled`）、`breakpoints`（断言 1 号带 `disabled`、2 号仍在列表）、`continue`（断言停在 `main.go:16`）、`toggle 1`（断言 `enabled`）、`breakpoints`（断言 1 号不再有 `disabled`）。实跑结果：
 
 ```text
-$ bash scripts/smoke.sh ch9.2.24
-smoke: running testdata/script/ch9.2.24.txt
+$ bash scripts/smoke.sh ch9.2.16
+smoke: running testdata/script/ch9.2.16.txt
 smoke: all passed
 ```
 
-`clear`/`clearall` 的回归在 [6.9](../../6-develop-inst-debugger/9-clear.md)/[6.10](../../6-develop-inst-debugger/10-clearall.md) 的脚本 `ch6.9.txt`、`ch6.10.txt` 里，`bash scripts/smoke.sh ch6.8 ch6.9 ch6.10` 同样 `all passed`；`ch9.2.24` 的提交没有改动这两条命令的代码，它们的冒烟结果不受影响。
+`clear`/`clearall` 的回归在 [6.9](../../6-develop-inst-debugger/9-clear.md)/[6.10](../../6-develop-inst-debugger/10-clearall.md) 的脚本 `ch6.9.txt`、`ch6.10.txt` 里，`bash scripts/smoke.sh ch6.8 ch6.9 ch6.10` 同样 `all passed`；`ch9.2.16` 的提交没有改动这两条命令的代码，它们的冒烟结果不受影响。
 
 ### 本节小结
 
@@ -345,4 +345,4 @@ smoke: all passed
 - `clearall` 把上面的流程批量化：物理层先快照停在断点处的线程，再逐个还原，最后统一 `PC-1`；符号层最后清空 `bps` 与 `breaklets`（含 disabled 记录）。失败无回滚是它的边界。
 - `toggle` 只翻转 `Enabled`：关闭时借物理层 `ClearBreakpoint` 还原补丁并回退 PC，逻辑记录保留；开启时 `AddBreakpoint` 重建 `0xCC`，编号、名字、条件、命中计数都不变。`breakpoints` 的 `disabled` 就是它的状态出口；不清理重叠 Breaklet 是已知缺口。
 
-范围收束：`clear`/`toggle` 只认编号，`clearall` 不读取参数，都不支持按名字/位置批量处理；没有 `on`，也不做多进程。下一节 [9.2.25 `trace`](./25-debug_trace.md) 会看到另一种「命中后不打断用户」的断点变体。
+范围收束：`clear`/`toggle` 只认编号，`clearall` 不读取参数，都不支持按名字/位置批量处理；没有 `on`，也不做多进程。下一节 [9.2.17 `trace`](./17-debug_trace.md) 会看到另一种「命中后不打断用户」的断点变体。

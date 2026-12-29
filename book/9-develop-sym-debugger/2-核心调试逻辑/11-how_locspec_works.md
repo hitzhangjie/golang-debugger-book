@@ -212,7 +212,7 @@ func (t *Target) FindLocation(loc string) ([]uint64, error) {
 
 **4.1 函数名**：`main.main`、`runtime.main`、`loop.(*T).Run` 这类**完整的 DWARF 名称**可用。匹配是 `e.Val(stddwarf.AttrName) == name`（`pkg/dwarf/reader.go:54`）——全等，没有后缀匹配、没有"候选唯一则接受"的消歧。所以 `break main`、`break loop` 都是 `Error: function "main" not found`。这一点与书稿早先写的"用后缀也可以"相反，读者不要照旧稿试。
 
-`break main.main` 落在 `DW_AT_low_pc`，即函数第一条指令。`loop` fixture 里它是 `0x4b3940`（`main.go:13`），反汇编出来是 `lea -0x10(%rsp),%r12`，也就是 Go 的栈检查序言。为什么会停在序言而不是第一条"用户语句"、有什么影响，见 9.2.21；这里只需记住：函数名 locspec 不做序言跳过。
+`break main.main` 落在 `DW_AT_low_pc`，即函数第一条指令。`loop` fixture 里它是 `0x4b3940`（`main.go:13`），反汇编出来是 `lea -0x10(%rsp),%r12`，也就是 Go 的栈检查序言。为什么会停在序言而不是第一条"用户语句"、有什么影响，见 9.2.13；这里只需记住：函数名 locspec 不做序言跳过。
 
 **4.2 `file:line`**：冒号左边是文件（后缀匹配），右边是行号（`>0`）。两种写法都可用：`main.go:16` 与 `loop/main.go:16`。三个边界：
 
@@ -222,7 +222,7 @@ func (t *Target) FindLocation(loc string) ([]uint64, error) {
 
 **4.3 `*addr`**：`strconv.ParseUint(raw[1:], 0, 64)`，所以 `*0x4b3971`、`*4929905`（同一个地址的十进制写法）、`*0` 都按 Go 的 `base=0` 约定解析。`break 0x4b3971` 不带 `*` 时走前端 `parseAddress` 的快捷路径，效果相同但用的是另一个 RPC（`AddBreakpoint`）。
 
-`*<表达式>` 不支持：`break *main.main` 报 `Error: invalid address locspec "*main.main"`。老稿里"`*` 后面是一个表达式，用 `EvalExpression` 求出地址"的写法在 godbgv2 尚未接线——9.2.18 的求值器目前只服务于 `print`/`condition`。
+`*<表达式>` 不支持：`break *main.main` 报 `Error: invalid address locspec "*main.main"`。老稿里"`*` 后面是一个表达式，用 `EvalExpression` 求出地址"的写法在 godbgv2 尚未接线——9.2.10 的求值器目前只服务于 `print`/`condition`。
 
 **4.4 `+N` / `-N`**：语义是"当前停止位置所在源码行 ± N 行"。它成立的前提是**已经停下来过**：进程刚 exec 时的 PC 在 `runtime/rt0_linux_amd64.s:8`，此时 `break +2` 会去查 `rt0_linux_amd64.s:10` 并报 `no address`——不是偏移算错，而是起始位置本身就没有可用的源码行。停在 `main.go:13` 之后 `break +2` 就正常了：解析到 `main.go:15`、地址 `0x4b3964`，`list +2` 显示的也是同一行同一地址。
 
@@ -263,7 +263,7 @@ breakpoint 3 added at 0x4b3940 (.../loop/main.go:13)
 
 #### 5. 多匹配如何落到断点
 
-`FindLocation` 只负责"字符串 → 地址列表"，把它变成断点的是 `CreateBreakpointByLoc`（`pkg/proc/location.go:99-130`，与 `cmd/debug/break.go` 同属 ch9.2.22 的交付物）：
+`FindLocation` 只负责"字符串 → 地址列表"，把它变成断点的是 `CreateBreakpointByLoc`（`pkg/proc/location.go:99-130`，与 `cmd/debug/break.go` 同属 ch9.2.14 的交付物）：
 
 ```go
 func (t *Target) CreateBreakpointByLoc(loc, cond, name string) ([]*Breakpoint, error) {
@@ -336,7 +336,7 @@ godbg> list +2
 Showing .../loop/main.go:15 (PC: 0x4b3964)
 ```
 
-`break +2` 与 `list +2` 得到同一个地址，说明两条命令确实共用 `FindLocation`；`(pc: 0x4b3941)` 是断点命中后回退到 `int3` 之前的位置，第 9.2.22 节解释过。
+`break +2` 与 `list +2` 得到同一个地址，说明两条命令确实共用 `FindLocation`；`(pc: 0x4b3941)` 是断点命中后回退到 `int3` 之前的位置，第 9.2.14 节解释过。
 
 正则多命中的会话前面已贴（4.5 节），此处不重复。错误用例必须**一条命令一个脚本**：`--init` 回放遇到第一条报错即中止，后续命令不会执行。实跑得到的错误消息汇总如下（`pid` 与长路径做了省略）：
 
@@ -365,7 +365,7 @@ PASS
 ok  	github.com/hitzhangjie/godbgv2/pkg/locspec	0.001s
 ```
 
-`TestParse` 覆盖六种写法的字段映射，`TestParseInvalid` 覆盖 `""`、`main.go:`、`main.go:0`、`*xyz`、`/unclosed` 五种非法输入（`pkg/locspec/locspec_test.go:6-36`）。godbgv2 没有 `ch9.2.19` 的冒烟脚本：本节的交付物是一个纯函数，用单元测试断言比回放会话更直接；端到端的行为由 `ch9.2.22` 的脚本覆盖。
+`TestParse` 覆盖六种写法的字段映射，`TestParseInvalid` 覆盖 `""`、`main.go:`、`main.go:0`、`*xyz`、`/unclosed` 五种非法输入（`pkg/locspec/locspec_test.go:6-36`）。godbgv2 没有 `ch9.2.11` 的冒烟脚本：本节的交付物是一个纯函数，用单元测试断言比回放会话更直接；端到端的行为由 `ch9.2.14` 的脚本覆盖。
 
 ### 本节小结
 

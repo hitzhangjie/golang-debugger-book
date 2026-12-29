@@ -4,7 +4,7 @@
 
 断点是调试器最核心的能力之一。在介绍指令级调试器时，我们已经拆解过它的底层机制：断点处的指令首字节被替换为 `0xCC`（`int3`），进程执行到这里触发 `#BP` 异常，内核把异常翻译成 `SIGTRAP` 并唤醒阻塞在 `wait4` 上的 tracer。如果印象已经模糊，建议先翻回 [第6章 动态断点](../../6-develop-inst-debugger/7-breakpoint.md) 快速回顾。
 
-前面几节补齐了三块前置知识：locspec（9.2.19）把函数名、`file:line`、`*addr`、`+N/-N`、`/regexp/` 解析成指令地址（`pkg/proc/location.go:19`）；表达式求值（9.2.18）让条件断点在命中后决定停还是继续；行号表正反向查询（9.2.20）提供 `PCToLine` 与 `LineToPC`。
+前面几节补齐了三块前置知识：locspec（9.2.11）把函数名、`file:line`、`*addr`、`+N/-N`、`/regexp/` 解析成指令地址（`pkg/proc/location.go:19`）；表达式求值（9.2.10）让条件断点在命中后决定停还是继续；行号表正反向查询（9.2.12）提供 `PCToLine` 与 `LineToPC`。
 
 本节回答一个更上层的问题：**从"在 `main.go:16` 设一个断点"到"在 `0x4b3971` 处写入一个 `0xCC`"，中间隔着哪些概念？** 答案分三层：逻辑断点（用户视角）、物理断点（指令补丁）、Breaklet（同一地址上的重叠登记）。然后讨论软件断点与硬件断点的分工，以及"一个线程停下，其他线程怎么办"。
 
@@ -57,15 +57,15 @@ thread 2101 status: stopped: trace/breakpoint trap
 > main.go:13 (pc: 0x4b3941)
 ```
 
-该输出可在 `testdata/script/ch9.2.22.txt` 与 `ch9.2.24.txt` 复现（`_fixtures/loop` 以 `-N -l` 构建；输出中的源码路径前缀从略）。**"在函数入口停"本身对入口断点可以接受**——首次进入就停下，符合"进入这个函数"的直觉；真正会错的是两种场景：栈扩容后重入导致的重复命中，以及用行号断点表达"执行到函数体第一句"时停在序言内部。规避方式很直接：用序言之后的源码行下断点，如 `break main.go:14`。
+该输出可在 `testdata/script/ch9.2.14.txt` 与 `ch9.2.16.txt` 复现（`_fixtures/loop` 以 `-N -l` 构建；输出中的源码路径前缀从略）。**"在函数入口停"本身对入口断点可以接受**——首次进入就停下，符合"进入这个函数"的直觉；真正会错的是两种场景：栈扩容后重入导致的重复命中，以及用行号断点表达"执行到函数体第一句"时停在序言内部。规避方式很直接：用序言之后的源码行下断点，如 `break main.go:14`。
 
 修复的口子已经留好：`DW_LNS_set_prologue_end` 已被解析（`pkg/dwarf/line.go:612`），但只写进状态机的私有字段 `prologueEnd`，既没有落进 `LineEntry`，也没有任何代码读取。要让"序言跳过"生效，需要把它暴露到行记录上，并在 `FindLocation` 选地址时取 `prologue_end` 之后的第一条语句行。godbgv2 没有在 `morestack` 处埋"栈扩容哨兵"断点，也没有任何 prologue-end 判断——这是需要如实说明的已知缺口，而不是已实现的行为。
 
 ### 隐式断点操作
 
-用户执行 `break` 显式创建断点，另一些命令会隐式创建；区别在于"谁需要它"和"什么时候撤掉"。`step-instruction` 是**指令级**单步：`cmd/debug/step_instruction.go` 调 `Client.Step`，底层是 `PtraceSingleStep`（`pkg/target/step.go:12`），不需要断点。`step`（9.2.44）是源码行级单步，靠反复 `SingleStep` 直到行号变化；`next`（9.2.43）是源码行级单步的另一种做法：`pkg/proc/source_step.go` 的 `Target.Next` 在当前函数所有“不同于当前行”的行号地址上设 `NextBreakpoint`，再 `continue`——这正是隐式断点的典型用法。
+用户执行 `break` 显式创建断点，另一些命令会隐式创建；区别在于"谁需要它"和"什么时候撤掉"。`step-instruction` 是**指令级**单步：`cmd/debug/step_instruction.go` 调 `Client.Step`，底层是 `PtraceSingleStep`（`pkg/target/step.go:12`），不需要断点。`step`（9.2.31）是源码行级单步，靠反复 `SingleStep` 直到行号变化；`next`（9.2.30）是源码行级单步的另一种做法：`pkg/proc/source_step.go` 的 `Target.Next` 在当前函数所有“不同于当前行”的行号地址上设 `NextBreakpoint`，再 `continue`——这正是隐式断点的典型用法。
 
-`stepout`（9.2.39，`pkg/proc/backtrace.go`）同样在生产中使用隐式断点：按 Go 调用约定，返回地址保存在被调函数的 `CFA-8` 处；取到后在那里设一个步进类临时断点，continue 过去，停在返回地址时再清掉，对应代码如下（节选）：
+`stepout`（9.2.26，`pkg/proc/backtrace.go`）同样在生产中使用隐式断点：按 Go 调用约定，返回地址保存在被调函数的 `CFA-8` 处；取到后在那里设一个步进类临时断点，continue 过去，停在返回地址时再清掉，对应代码如下（节选）：
 
 ```go
 ra, err := t.ReturnAddress()       // 返回地址 = CFA-8
@@ -99,7 +99,7 @@ const (
 | Kind | 值 | 生产者 | 现状 |
 | --- | --- | --- | --- |
 | `UserBreakpoint` | `1<<0` | `break` → `CreateBreakpointByLoc` | 在用 |
-| `NextBreakpoint` | `1<<1` | `next` 的 `Target.Next` | 在用（9.2.43） |
+| `NextBreakpoint` | `1<<1` | `next` 的 `Target.Next` | 在用（9.2.30） |
 | `StepBreakpoint` | `1<<2` | `stepout` 的 `SetStepBreakpoint` | 在用 |
 | `TracepointBreakpoint` | `1<<3` | `trace` 的 `SetTracepoints`（`pkg/proc/trace.go:35`） | 在用 |
 | `WatchBreakpoint` | `1<<4` | 无 | 预留（`watch` 走硬件寄存器路径） |
@@ -333,7 +333,7 @@ case syscall.SIGSTOP, syscall.SIGCONT:
 }
 ```
 
-命中 `forward` 或 `discard` 时，调试器用 `PtraceCont(wpid, resumeSig)` 让线程继续，然后 `continue` 回到等待循环。四类情形：`SIGURG`（Go 运行时抢占）转发给运行时；`SIGSTOP/SIGCONT` 且发送者是调试器自身（`SI_TKILL`，`siTKill = -6`）丢弃；`si_pid == 0`（内核发起的初始停止，如 clone 后新线程的 `SIGSTOP`）丢弃；其余信号（如外部 `kill -INT`）作为真实停止上报。最后一条 smoke 可验：`ch9.2.23.txt` 用外部 `SIGINT` 打断一个条件不满足、正在自动续跑的进程，调试器正确报告 `stopped: interrupt`。
+命中 `forward` 或 `discard` 时，调试器用 `PtraceCont(wpid, resumeSig)` 让线程继续，然后 `continue` 回到等待循环。四类情形：`SIGURG`（Go 运行时抢占）转发给运行时；`SIGSTOP/SIGCONT` 且发送者是调试器自身（`SI_TKILL`，`siTKill = -6`）丢弃；`si_pid == 0`（内核发起的初始停止，如 clone 后新线程的 `SIGSTOP`）丢弃；其余信号（如外部 `kill -INT`）作为真实停止上报。最后一条 smoke 可验：`ch9.2.15.txt` 用外部 `SIGINT` 打断一个条件不满足、正在自动续跑的进程，调试器正确报告 `stopped: interrupt`。
 
 #### 断点为什么不需要"传播"
 
@@ -354,10 +354,10 @@ case syscall.SIGSTOP, syscall.SIGCONT:
 | 命中次数条件（`-hitcount`） | 支持 | ❌ | 有计数展示，无按次数触发 |
 | trace 返回点 | 支持 | ❌ | 只在函数入口设跟踪点 |
 | 序言结束跳过 | 支持 | ❌ | 见"栈扩容"一节 |
-| 源码级 `next` / `step` | 支持 | ✅ / ✅ | 9.2.43/44 已实现；指令级单步为 `step-instruction` |
+| 源码级 `next` / `step` | 支持 | ✅ / ✅ | 9.2.30/31 已实现；指令级单步为 `step-instruction` |
 | non-stop 模式 | 支持 | ❌ | 只有 all-stop |
 
-godbgv2 关心的是把"单进程、断点语义正确、多线程能 all-stop"这条主线走通：逻辑/物理两层、5 种 Kind、Breaklet 登记、`0xCC` 补丁与 PC 回退、硬件 watch、all-stop 挂起。这些在后面的小节里逐个命令展开：9.2.22 讲 `break` 与 `continue` 的完整链路，9.2.23 讲条件与命中计数，9.2.24 讲 `breakpoints`/`clear`/`toggle`，9.2.25 与 9.2.26 分别讲 `trace` 和 `watch`。
+godbgv2 关心的是把"单进程、断点语义正确、多线程能 all-stop"这条主线走通：逻辑/物理两层、5 种 Kind、Breaklet 登记、`0xCC` 补丁与 PC 回退、硬件 watch、all-stop 挂起。这些在后面的小节里逐个命令展开：9.2.14 讲 `break` 与 `continue` 的完整链路，9.2.15 讲条件与命中计数，9.2.16 讲 `breakpoints`/`clear`/`toggle`，9.2.17 与 9.2.18 分别讲 `trace` 和 `watch`。
 
 ### Put it Together
 
@@ -396,7 +396,7 @@ int3 → #BP → SIGTRAP → wait4 返回
       └─ 普通断点   → printLocation(PC, PC-1) 后停下
 ```
 
-三层各管一件事：逻辑断点管"用户要什么"，物理断点管"机器怎么停"，Breaklet 管"同一地址上都有谁在要"。命令层只经 `api.Client` 访问后端，不碰 DWARF、不碰 ptrace——这也是 9.2.16 之后各节一直遵守的分层。
+三层各管一件事：逻辑断点管"用户要什么"，物理断点管"机器怎么停"，Breaklet 管"同一地址上都有谁在要"。命令层只经 `api.Client` 访问后端，不碰 DWARF、不碰 ptrace——这也是 9.2.08 之后各节一直遵守的分层。
 
 一处实测细节值得记住：`break main.go:16` 命中后展示的位置是 `main.go:16`、`pc: 0x4b3972`，`pc` 比断点地址大 1。这就是 `int3` 留下的痕迹，也是整节反复强调 `PC-1` 的原因。
 
@@ -405,10 +405,10 @@ int3 → #BP → SIGTRAP → wait4 返回
 本节围绕 godbgv2 的真实实现，梳理了断点从"源码位置"落到"指令补丁"的三层模型：
 
 - **定点停车**依赖 DWARF 的 `is_stmt`；godbgv2 在行号表解析阶段就丢弃非语句行，`LineToPC` 取第一条匹配地址。函数入口断点会停在栈检查指令上，因为 `Function.Entry` 就是 `DW_AT_low_pc`，而 prologue-end 信息被解析后丢弃——这是已知缺口，规避方式是改用序言之后的源码行。
-- **隐式断点**有两个真实生产者：`next` 在行号地址上设 `NextBreakpoint`（9.2.43），`stepout` 在 `CFA-8` 返回地址处设 `StepBreakpoint`（9.2.39）。5 种 `BreakpointKind` 用位集表达，`steppingMask` 决定哪些类型允许重叠。
+- **隐式断点**有两个真实生产者：`next` 在行号地址上设 `NextBreakpoint`（9.2.30），`stepout` 在 `CFA-8` 返回地址处设 `StepBreakpoint`（9.2.26）。5 种 `BreakpointKind` 用位集表达，`steppingMask` 决定哪些类型允许重叠。
 - **逻辑断点与物理断点**是 1:1，不是 1:N：多地址被上移到创建阶段，`/regexp/` 命中几个函数就建几条逻辑断点。物理断点重建后编号会变，清理只能按地址查。
 - **Breaklet** 登记同一地址上的重叠请求，保证物理补丁只打一次；但没有 callback、没有 per-breaklet 条件、重叠清理也不彻底，这些是范围边界。
 - **软件断点**改写 `0xCC`，命中时 `PC=地址+1`，越过断点要回退 PC 并走"还原→单步→重打"；**硬件断点**用 `DR0-DR3/DR6/DR7`，godbgv2 只用于 `watch`，最多 4 个且依赖内核支持。
 - **多线程**只有 all-stop：`tgkill(SIGSTOP)` 挂起其余线程，再用 `siginfo` 把"自己挂起的停止"与"外部信号"区分开。单进程 + 共享代码页意味着断点不需要传播。
 
-下一节（9.2.22）沿着 `break` 与 `continue` 的命令链路，把本节的三层模型落到具体代码：断点怎么创建、执行到断点后怎么越过、停下来的位置怎么展示。
+下一节（9.2.14）沿着 `break` 与 `continue` 的命令链路，把本节的三层模型落到具体代码：断点怎么创建、执行到断点后怎么越过、停下来的位置怎么展示。

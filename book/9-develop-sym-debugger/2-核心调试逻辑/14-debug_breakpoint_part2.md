@@ -12,7 +12,7 @@
 break [--name|-n name] <locspec> [if <condition>]
 ```
 
-`--name|-n name` 给断点起名（断点多了以后，「断点 3」远不如一个有意义的名字好用）；`<locspec>` 是位置描述，函数名、`file:line`、`*addr`、`+N`/`-N`、`/regexp/` 都支持，解析见 [9.2.19](./19-how_locspec_works.md)；`if <condition>` 在创建时带上激活条件，条件的判定在 [9.2.23](./23-debug_breakpoint_part3.md) 展开。
+`--name|-n name` 给断点起名（断点多了以后，「断点 3」远不如一个有意义的名字好用）；`<locspec>` 是位置描述，函数名、`file:line`、`*addr`、`+N`/`-N`、`/regexp/` 都支持，解析见 [9.2.11](./11-how_locspec_works.md)；`if <condition>` 在创建时带上激活条件，条件的判定在 [9.2.15](./15-debug_breakpoint_part3.md) 展开。
 
 本节要打通这条链路：
 
@@ -27,14 +27,14 @@ break [--name|-n name] <locspec> [if <condition>]
 |---|---|---|
 | 命名断点 | ✅ | `-n/--name`；纯数字与重名被拒绝 |
 | 多地址 locspec | ✅ | `/re/` 命中多个函数时，每个地址一条逻辑断点 |
-| 条件断点 | ✅ | 条件存在逻辑断点上，**判定在命令层**（9.2.23） |
+| 条件断点 | ✅ | 条件存在逻辑断点上，**判定在命令层**（9.2.15） |
 | 断点传播 | ❌ | 单进程；`int3` 是进程内存补丁，天然对所有线程生效 |
 | suspended 断点 | ❌ | locspec 解析失败即失败，不保留「待激活」断点 |
 | follow-exec | ❌ | 不做多进程跟踪 |
 | `on <bp> <cmd>` | ❌ | 命中后自动执行命令未实现 |
-| `next` 隐式断点 | ✅ | 9.2.43 源码级 `next` 用行号地址上的 `NextBreakpoint` 跳过调用 |
+| `next` 隐式断点 | ✅ | 9.2.30 源码级 `next` 用行号地址上的 `NextBreakpoint` 跳过调用 |
 
-ps：9.2.22～9.2.26 的分工是：本节 `break` 与 `continue`；9.2.23 条件断点；9.2.24 `breakpoints`/`clear`/`clearall`/`toggle`；9.2.25 `trace` 与 9.2.26 `watch` 两类特殊断点。
+ps：9.2.14～9.2.18 的分工是：本节 `break` 与 `continue`；9.2.15 条件断点；9.2.16 `breakpoints`/`clear`/`clearall`/`toggle`；9.2.17 `trace` 与 9.2.18 `watch` 两类特殊断点。
 
 ### 代码实现: `breakpoint`
 
@@ -90,7 +90,7 @@ ps：9.2.22～9.2.26 的分工是：本节 `break` 与 `continue`；9.2.23 条�
 
 ```go
 	// CreateBreakpoint 按位置描述（locspec）创建断点；cond 为激活条件
-	// （ch9.2.23 起生效），name 为断点名称（可空，ch9.2.22）。
+	// （ch9.2.15 起生效），name 为断点名称（可空，ch9.2.14）。
 	// locspec 可解析出多个地址时返回多条。
 	CreateBreakpoint(loc, cond, name string) ([]Breakpoint, error)
 ```
@@ -214,7 +214,7 @@ func (t *Target) createBreakpoint(addr uint64, loc string, kind BreakpointKind) 
 
 三条分支对应三种现实：同一地址重复 `break` 直接复用既有逻辑断点（编号不变，`break main.main` 连按两次只有一条）；步进类断点允许与用户断点共存，物理指令只补一次、逻辑记录各留一条；物理断点被还原而逻辑断点还在，是 `continue` 越过断点留下的中间状态，必须重建物理断点并复用原逻辑断点，否则会出现「编号不断递增的重复断点」。
 
-> ps：同址复用有一个容易踩的副作用。`CreateBreakpointByLoc` 在 `createBreakpoint` 返回之后才写 `bp.Name = name`、`bp.Cond = cond`，而复用返回的是**已有**逻辑断点，这两个字段会被本次请求的值覆盖。实测：先 `break -n b1 main.main`，再 `break main.main`，编号仍是 1，但名字被清空。要改条件请用 9.2.23 的 `condition`，不要靠再 `break` 一次。
+> ps：同址复用有一个容易踩的副作用。`CreateBreakpointByLoc` 在 `createBreakpoint` 返回之后才写 `bp.Name = name`、`bp.Cond = cond`，而复用返回的是**已有**逻辑断点，这两个字段会被本次请求的值覆盖。实测：先 `break -n b1 main.main`，再 `break main.main`，编号仍是 1，但名字被清空。要改条件请用 9.2.15 的 `condition`，不要靠再 `break` 一次。
 
 #### 物理断点：写 `0xCC` 与保存 `Orig`
 
@@ -407,7 +407,7 @@ func continueRun() error {
 		if err != nil {
 			return fmt.Errorf("continue error: %v", err)
 		}
-		// 自动恢复执行的断点（条件不满足 / 跟踪点，见 9.2.23、9.2.25）
+		// 自动恢复执行的断点（条件不满足 / 跟踪点，见 9.2.15、9.2.17）
 		resume, err := checkAutoResume(stop)
 		if err != nil { return err }
 		if resume { continue }
@@ -433,12 +433,12 @@ breakpoint 1 condition "1 == 2" not satisfied, auto continue
 先准备固件与二进制（固定工具链构建，地址可复现）：
 
 ```bash
-$ git checkout ch9.2.22
+$ git checkout ch9.2.14
 $ make build
 $ make fixtures
 ```
 
-本节 smoke 脚本 `testdata/script/ch9.2.22.txt` 很短，但覆盖了「按位置描述加断点 → 执行到断点 → 展示源码位置」的全链路：
+本节 smoke 脚本 `testdata/script/ch9.2.14.txt` 很短，但覆盖了「按位置描述加断点 → 执行到断点 → 展示源码位置」的全链路：
 
 ```
 break -n mainbp main.main
@@ -451,8 +451,8 @@ continue
 ```
 
 ```bash
-$ ./scripts/smoke.sh ch9.2.22
-smoke: running testdata/script/ch9.2.22.txt
+$ ./scripts/smoke.sh ch9.2.14
+smoke: running testdata/script/ch9.2.14.txt
 smoke: all passed
 ```
 
@@ -472,7 +472,7 @@ godbg> breakpoints
 breakpoint[1] addr:0x4b3940, loc:.../examples/debuggee/loop/main.go:13, name:mainbp, hit:1
 ```
 
-再验证条件断点与自动续跑（条件本身的完整行为见 9.2.23）：
+再验证条件断点与自动续跑（条件本身的完整行为见 9.2.15）：
 
 ```bash
 godbg> break main.go:16 if 1 == 2
@@ -498,7 +498,7 @@ thread 2016233 status: stopped: trace/breakpoint trap
 - `break` 在命令层只做三件事——拆出 `name`/`locspec`/`cond`、判断纯地址捷径、发一条 `CreateBreakpoint(loc, cond, name)`。服务端 `CreateBreakpointByLoc` 校验名字、用 `FindLocation` 得到一组地址、每个地址建一条逻辑断点（命名断点多地址直接拒绝，部分失败回滚）；`createBreakpoint` 处理同址复用与重叠；`AddBreakpoint` 保存 `Orig`、写 `0xCC`。
 - `continue` 在命令层先处理停在断点处的线程（回退 PC → 还原 → 单步 → 重打补丁），再进 `continueRun` 循环；目标层 `Continue` 恢复全部线程、把 `CLONE`/`EXEC`/`FORK` 当内部事件消费、用 `siginfo` 把「运行时的 SIGURG」「调试器自己投递的 SIGSTOP」「内核发起的初始停止」与「真实停止事件」区分开，最后 `suspendOtherThreads` 完成 all-stop。
 
-对照 9.2.21 的模型，本节落地了其中两层：`proc.Breakpoint`（逻辑，带名字/条件/命中计数）与 `target.Breakpoint`（物理，带 `Orig`）；`Breaklet` 目前只用于步进类断点的重叠记账，没有回调、也没有条件字段的语义。
+对照 9.2.13 的模型，本节落地了其中两层：`proc.Breakpoint`（逻辑，带名字/条件/命中计数）与 `target.Breakpoint`（物理，带 `Orig`）；`Breaklet` 目前只用于步进类断点的重叠记账，没有回调、也没有条件字段的语义。
 
 #### 对照：delve 做过而 godbgv2 不做的部分
 
@@ -513,4 +513,4 @@ thread 2016233 status: stopped: trace/breakpoint trap
 | `continue` 返回 | `Command` + 状态 channel，流式 | 一次 `Continue` 返回一个 `StopInfo` |
 | 条件判定位置 | target 层 breaklet 回调 | 命令层 `EvalCondition` + 自动续跑 |
 
-本书早期版本用 tinydbg（delve 的教学裁剪版）讲解这一组小节；godbgv2 是净室实现，两者没有代码派生关系，这张表只用来标定边界。下一节（9.2.23）把「条件」这一列展开：条件的存储、`condition` 命令、`EvalCondition` 的能力边界，以及命中计数为什么包含「被条件过滤掉」的那次命中。
+本书早期版本用 tinydbg（delve 的教学裁剪版）讲解这一组小节；godbgv2 是净室实现，两者没有代码派生关系，这张表只用来标定边界。下一节（9.2.15）把「条件」这一列展开：条件的存储、`condition` 命令、`EvalCondition` 的能力边界，以及命中计数为什么包含「被条件过滤掉」的那次命中。

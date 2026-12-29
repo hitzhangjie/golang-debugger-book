@@ -89,7 +89,7 @@ PostRun: func(cmd *cobra.Command, args []string) {
 
 #### 4. 关于 tag
 
-tag `ch9.2.14`（`c9b5985`）也是**空提交**：`git diff-tree` 同样显示零改动、tree 与父提交一致。构建、启动、`--` 拆分在 6.3/6.4 已经落地，这个 tag 只为挂节；本节没有新增代码。
+tag `ch9.2.06`（`c9b5985`）也是**空提交**：`git diff-tree` 同样显示零改动、tree 与父提交一致。构建、启动、`--` 拆分在 6.3/6.4 已经落地，这个 tag 只为挂节；本节没有新增代码。
 
 ### 执行测试
 
@@ -123,4 +123,4 @@ build error: exit status 1
 
 debug = go build + exec。真正属于符号级调试的只有那三条写死的构建参数：`-N -l` 保住指令与源码的对应关系，`all=` 让依赖包一起关优化，`-compressdwarf=false` 让 DWARF 保持未压缩、与第 8 章的对照实验口径一致；DWARF 版本则由 `GOTOOLCHAIN=go1.24.13` 钉住的 go1.24 保证为 v4。
 
-位置参数用 `ArgsLenAtDash` 按 `--` 拆分，产物 `__debug_bin__` 在 `PostRun` 里删除、启动失败那条路径自己删。tag `ch9.2.14` 是空提交。
+位置参数用 `ArgsLenAtDash` 按 `--` 拆分，产物 `__debug_bin__` 在 `PostRun` 里删除、启动失败那条路径自己删。tag `ch9.2.06` 是空提交。

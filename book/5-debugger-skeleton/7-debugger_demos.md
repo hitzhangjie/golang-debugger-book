@@ -121,7 +121,7 @@ clear clearall      <-|
 
 ```bash
 godbg> list main.go
-TODO(ch9.2.35): list 尚未实现
+TODO(ch9.2.22): list 尚未实现
 ```
 
 由于所有调试命令都还未完全实现，所以这里还不会打印源码内容。目前这还只是一个调试器的雏形，架子已经搭好了。
@@ -330,8 +330,8 @@ var listCmd = &cobra.Command{
 		cmdGroupAnnotation: cmdGroupSource,
 	},
 	Run: func(cmd *cobra.Command, args []string) {
-		// TODO(ch9.2.35): 基于行号表展示源码
-		fmt.Println("TODO(ch9.2.35): list 尚未实现")
+		// TODO(ch9.2.22): 基于行号表展示源码
+		fmt.Println("TODO(ch9.2.22): list 尚未实现")
 	},
 }
 ```
@@ -340,7 +340,7 @@ var listCmd = &cobra.Command{
 
 ```bash
 godbg> list main.go
-TODO(ch9.2.35): list 尚未实现
+TODO(ch9.2.22): list 尚未实现
 ```
 
 命令已经能执行，只是还停在占位输出上。后面的章节会把这些 TODO 换成真正的调试动作。

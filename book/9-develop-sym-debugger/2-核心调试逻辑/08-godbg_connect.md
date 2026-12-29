@@ -9,7 +9,7 @@
 
 ```bash
 $ godbg help connect
-连接 headless 调试服务端（ch9.2.16）
+连接 headless 调试服务端（ch9.2.08）
 
 Usage:
   godbg connect <addr> [flags]
@@ -18,9 +18,9 @@ Flags:
   -h, --help   help for connect
 
 Global Flags:
-      --headless            headless 模式：作为调试服务端运行（ch9.2.16）
+      --headless            headless 模式：作为调试服务端运行（ch9.2.08）
       --init string         startup script file to replay (batch mode)
-      --listen string       headless 模式的监听地址（ch9.2.16） (default "127.0.0.1:0")
+      --listen string       headless 模式的监听地址（ch9.2.08） (default "127.0.0.1:0")
 ```
 
 输出有删节：`Global Flags` 里另有 `--log`/`--log-output`/`-v` 三行。`Flags:` 段只有 `-h`，说明 connect 没有自己的选项——`--listen` 给服务端用、`--init` 给会话回放用，二者都来自根命令，出现在这里只是因为持久 flag 会被所有子命令继承。connect 之后能用哪些命令？就是 9.2 节其余小节介绍的那批 `cmd/debug` 命令，一条都不新增：换掉的只是 `api.Client` 的实现，这就是本节要讲清的全部内容。
@@ -69,7 +69,7 @@ func translateErr(err error) error {
 
 #### 为什么本地也要绕一圈 RPC
 
-`docs/ARCH-RULES.md` 的铁律 1–4 就是为这一节写的：后端只搬数据不打印、只传可序列化结构、快照语义、`cmd/` 只依赖 `pkg/service/api`。这些约束把前后端彻底解耦，代价是本地多一次 JSON-RPC 编解码和一次内存拷贝。第 9.2.16 节要把调试器切到 headless 架构，兑现方式就是"本地模式也走进程内 RPC"：切换时 `cmd/` 一行都不用改，只换 `api.Client` 的具体实现。
+`docs/ARCH-RULES.md` 的铁律 1–4 就是为这一节写的：后端只搬数据不打印、只传可序列化结构、快照语义、`cmd/` 只依赖 `pkg/service/api`。这些约束把前后端彻底解耦，代价是本地多一次 JSON-RPC 编解码和一次内存拷贝。第 9.2.08 节要把调试器切到 headless 架构，兑现方式就是"本地模式也走进程内 RPC"：切换时 `cmd/` 一行都不用改，只换 `api.Client` 的具体实现。
 
 > 实现说明：本节上一版以 tinydbg（delve 分支）为参考实现，那套 connect 链路与本节描述的 godbgv2 装配并非同一套；本节按 godbgv2 现状重写，凡与代码不符处一律以代码为准。
 
@@ -184,7 +184,7 @@ var connectCmd = &cobra.Command{
 
 ### 执行测试
 
-ch9.2.16 没有配套的 smoke 脚本（`docs/FEATURE-MATRIX.md` §11⑤）。下面是本机实跑摘录：服务端与客户端各一个进程，客户端命令用 `--init` 回放（回放输出同样带 `godbg> ` 前缀）；环境为 linux/amd64、go1.24.13，二进制名做了归一化，被调试程序用 `-gcflags="all=-N -l"` 编译，pid 与断点地址会随环境和二进制变化：
+ch9.2.08 没有配套的 smoke 脚本（`docs/FEATURE-MATRIX.md` §11⑤）。下面是本机实跑摘录：服务端与客户端各一个进程，客户端命令用 `--init` 回放（回放输出同样带 `godbg> ` 前缀）；环境为 linux/amd64、go1.24.13，二进制名做了归一化，被调试程序用 `-gcflags="all=-N -l"` 编译，pid 与断点地址会随环境和二进制变化：
 
 ```bash
 # 终端 A：先建立 target，再以服务端模式监听
@@ -246,6 +246,6 @@ Error: usage: connect <addr>
 | 只支持 TCP | 服务端 `net.Listen("tcp", ...)`、客户端 `rpc.DialJSONRPC("tcp", addr)`；`unix:` 前缀会被当成非法 TCP 地址 |
 | 无多客户端语义 | `Accept` 能为多条连接各开一个 `ServeConn`，但全部共享同一个 `debugger.Debugger` 单例，没有 `--accept-multiclient`，一条连接上的 `ClearAll`/`Kill` 会直接影响其他连接 |
 | 不能远程 launch/attach | 协议层有 `Debugger.Launch`/`Debugger.Attach`，但 connect 的会话只挂载 `cmd/debug` 的交互命令，没有把它们暴露成前端命令；target 只能在服务端进程启动时建立 |
-| 无 DAP | 只有本节描述的这套 JSON-RPC，DAP 在 9.2.00 的 ps 段已声明为范围决策 |
+| 无 DAP | 只有本节描述的这套 JSON-RPC，DAP 在 9.2.01 的 ps 段已声明为范围决策 |
 
 后续若要做多客户端，要解决的不是"能不能接多条连接"（`Accept` 本来就支持），而是"一条连接上的调试动作如何不干扰另一条"——会话隔离、状态所有权，以及谁来收尾被调试进程。

@@ -4,7 +4,7 @@
 
 `godbg attach <pid>` 跟踪一个已经在运行的进程：等它的全部线程停下来之后进入调试会话；会话结束时不杀它，而是解除跟踪、让它继续跑。
 
-第 6.2 节已经用同一条命令讲过 `PTRACE_ATTACH`/`SIGSTOP` 的内核路径。本节在符号级调试器里重讲这条命令，关注三件事：命令层的一次 `Client.Attach` 为什么是真正的 RPC；目标层为了"停稳"和"停全"做了什么；attach 拿到 pid 之后符号层怎么建立（`runtime.firstmoduledata` 的解析是 tag `ch9.2.11` 的真正增量）。
+第 6.2 节已经用同一条命令讲过 `PTRACE_ATTACH`/`SIGSTOP` 的内核路径。本节在符号级调试器里重讲这条命令，关注三件事：命令层的一次 `Client.Attach` 为什么是真正的 RPC；目标层为了"停稳"和"停全"做了什么；attach 拿到 pid 之后符号层怎么建立（`runtime.firstmoduledata` 的解析是 tag `ch9.2.03` 的真正增量）。
 
 命令形态只有一个位置参数和一个本地选项：
 
@@ -15,12 +15,12 @@ Usage:
 
 Flags:
   -h, --help      help for attach
-      --waitfor   等待目标进程出现后再跟踪（ch9.2.12）
+      --waitfor   等待目标进程出现后再跟踪（ch9.2.04）
 
 Global Flags:
-      --headless            headless 模式：作为调试服务端运行（ch9.2.16）
+      --headless            headless 模式：作为调试服务端运行（ch9.2.08）
       --init string         startup script file to replay (batch mode)
-      --listen string       headless 模式的监听地址（ch9.2.16） (default "127.0.0.1:0")
+      --listen string       headless 模式的监听地址（ch9.2.08） (default "127.0.0.1:0")
       --log                 enable debug logging
       --log-output string   write logs to file instead of stderr
   -v, --verbose             show verbose info
@@ -33,7 +33,7 @@ Global Flags:
 - 没有"attach 之后立即恢复执行"的开关，也没有多客户端并发的开关——`main` 里只有一个门面实例、一条 RPC 管道。
 - `--init`、`--headless`、`--listen`、`--log`、`--log-output`、`-v` 是根命令的持久选项，所有进程级命令共用。
 
-历史口径交代一句：本书早期版本这一节以 tinydbg（delve 的裁剪版）为示范，命令与代码路径都来自那个实现；本节起统一按 `godbgv2` 的现行代码描述。分工上，ptrace 细节与 attach 失败原因在 6.2 和附录 12.5，"Start 后立刻 Attach 先等到 SIGTRAP"在附录 12.9，线程自动跟踪在 6.18.1–6.18.3，`--waitfor` 的等待策略在 9.2.12，RPC 装配与 headless 在 9.2.16，会话循环在 9.2.01。
+历史口径交代一句：本书早期版本这一节以 tinydbg（delve 的裁剪版）为示范，命令与代码路径都来自那个实现；本节起统一按 `godbgv2` 的现行代码描述。分工上，ptrace 细节与 attach 失败原因在 6.2 和附录 12.5，"Start 后立刻 Attach 先等到 SIGTRAP"在附录 12.9，线程自动跟踪在 6.18.1–6.18.3，`--waitfor` 的等待策略在 9.2.04，RPC 装配与 headless 在 9.2.08，会话循环在 9.2.02。
 
 ### 基础知识
 
@@ -115,7 +115,7 @@ attach 命令本身不负责装配。`main` 在 `cmd.Execute()` 之前就把门�
 func main() {
 	go processSignals()
 
-	// ch9.2.16：本地模式也经进程内 RPC 与服务端通信——
+	// ch9.2.08：本地模式也经进程内 RPC 与服务端通信——
 	// 前后端分离的架构边界在传输层，而非进程边界
 	dbg := debugger.New()
 	client, err := service.WireLocal(dbg)
@@ -125,7 +125,7 @@ func main() {
 	}
 	cmd.Client = client
 
-	// 另外注入 cmd.ServeHeadless：headless 模式的服务端装配（见 ch9.2.16）
+	// 另外注入 cmd.ServeHeadless：headless 模式的服务端装配（见 ch9.2.08）
 	cmd.Execute()
 }
 ```
@@ -166,7 +166,7 @@ var attachCmd = &cobra.Command{
 			return fmt.Errorf("invalid pid %q: %v", args[0], err)
 		}
 
-		// --waitfor：目标进程可能尚未启动，轮询等待其出现（ch9.2.12）
+		// --waitfor：目标进程可能尚未启动，轮询等待其出现（ch9.2.04）
 		if waitfor, _ := cmd.Flags().GetBool("waitfor"); waitfor {
 			fmt.Printf("waiting for process %d to appear...\n", pid)
 			for !processExists(pid) {
@@ -404,7 +404,7 @@ func (t *Target) ModuleData() (*ModuleData, error) {
 }
 ```
 
-**第一步：找到全局变量。** `FindGlobalVariable` 是 tag `ch9.2.11` 新增的（`pkg/dwarf/reader.go`）：它遍历各编译单元，在 CU 子树里用 `walkEntry` 找名为 `runtime.firstmoduledata` 的 `DW_TAG_variable`。不能复用"找局部变量"的逻辑——局部变量的 DIE 挂在 `subprogram` 下面，全局变量挂在编译单元下面，搜索起点和匹配范围都不一样。
+**第一步：找到全局变量。** `FindGlobalVariable` 是 tag `ch9.2.03` 新增的（`pkg/dwarf/reader.go`）：它遍历各编译单元，在 CU 子树里用 `walkEntry` 找名为 `runtime.firstmoduledata` 的 `DW_TAG_variable`。不能复用"找局部变量"的逻辑——局部变量的 DIE 挂在 `subprogram` 下面，全局变量挂在编译单元下面，搜索起点和匹配范围都不一样。
 
 **第二步：求址。** DIE 只描述"变量在哪"，具体位置写在 `DW_AT_location` 的位置表达式里。全局变量的表达式通常是 `DW_OP_addr <addr>`，`variableAddress` 用自研栈机 `OpContext.Eval` 求出地址；对默认非 PIE 目标，它就是运行时地址，可以直接拿去读内存。
 
@@ -430,7 +430,7 @@ Typedef "runtime.moduledata" → StructType "runtime.moduledata"
     → PointerType "*runtime.moduledata" → Typedef "runtime.moduledata" …（环）
 ```
 
-没有防护的递归会一直转下去。tag `ch9.2.11` 给 `TypeFromDIE` 加了"当前解析路径"的 `seen` 集合（`pkg/dwarf/type.go`）：
+没有防护的递归会一直转下去。tag `ch9.2.03` 给 `TypeFromDIE` 加了"当前解析路径"的 `seen` 集合（`pkg/dwarf/type.go`）：
 
 ```go
 // typeFromDIE 带环检测的类型解析
@@ -449,11 +449,11 @@ func (r *Reader) typeFromDIE(entry *stddwarf.Entry, seen map[stddwarf.Offset]boo
 
 同一个提交还修了结构体字段的枚举方式：旧实现用 `walkEntry` 深度优先遍历，会把内嵌结构体的成员也当成外层结构体的字段（偏移自然全错）；新实现只取直接子级，每读一个成员就 `SkipChildren`，数组的 `DW_TAG_subrange_type` 同理。这两处合起来，才能保证 `runtime.moduledata` 的字段名与偏移一一对上——这正是 `ModuleData` 能在不同 Go 版本上工作的原因。
 
-**这条能力现在被谁用。** `ModuleData()` 目前只有 `pkg/proc/moduledata_test.go` 在调用，命令行里没有一条命令直接打印它；但它引入的两块基础设施已经在后面生效：`FindGlobalVariable` 被 9.2.33 的变量求值（`pkg/proc/variables.go` 查全局变量）和 9.2.100 的 goroutine 列表（`runtime.allgs`）复用，`TypeFromDIE` 的环检测与直接子级遍历则被所有结构体类型的解析共用。本节把它放在 attach 之后讲，不是因为它"被 attach 命令调用"，而是因为 **attach 是符号层第一个必须回答"符号从哪来"的入口**，而 `runtime.firstmoduledata` 是符号层里第一个自己描述自己的结构。
+**这条能力现在被谁用。** `ModuleData()` 目前只有 `pkg/proc/moduledata_test.go` 在调用，命令行里没有一条命令直接打印它；但它引入的两块基础设施已经在后面生效：`FindGlobalVariable` 被 9.2.20 的变量求值（`pkg/proc/variables.go` 查全局变量）和 9.2.100 的 goroutine 列表（`runtime.allgs`）复用，`TypeFromDIE` 的环检测与直接子级遍历则被所有结构体类型的解析共用。本节把它放在 attach 之后讲，不是因为它"被 attach 命令调用"，而是因为 **attach 是符号层第一个必须回答"符号从哪来"的入口**，而 `runtime.firstmoduledata` 是符号层里第一个自己描述自己的结构。
 
 #### 会话与退出：detach 还是 kill
 
-`PostRun` 把控制权交给 `cmd/session.go` 的 `startDebugSession`：`--headless` 时只起服务端、不进会话（attach 到的目标仍在服务端手里，等远程客户端来连，见 9.2.16）；给了 `--init` 时进入批量回放；否则进入 `liner` 交互循环。无论哪条，都会先执行 `debug.Client = Client`，再用 `debug.NewDebugSession().AtExit(debug.Cleanup)` 建会话并 `Start()`——`AtExit` 挂的正是 `Cleanup`，这是 attach 的 tracee 不被误杀的关键。
+`PostRun` 把控制权交给 `cmd/session.go` 的 `startDebugSession`：`--headless` 时只起服务端、不进会话（attach 到的目标仍在服务端手里，等远程客户端来连，见 9.2.08）；给了 `--init` 时进入批量回放；否则进入 `liner` 交互循环。无论哪条，都会先执行 `debug.Client = Client`，再用 `debug.NewDebugSession().AtExit(debug.Cleanup)` 建会话并 `Start()`——`AtExit` 挂的正是 `Cleanup`，这是 attach 的 tracee 不被误杀的关键。
 
 `Cleanup` 先 `Client.ClearAll()` 还原全部断点，再按 `st.Kind` 分支（`cmd/debug/exit.go`）：`KindDebug`/`KindExec` 走 `Client.Kill()`；`KindAttach` 打印 "tracee is an attached process, leave it running" 并调 `Client.Detach()`。`Kind` 是 `AttachTargetProcess` 构造进程描述时写下的 `ATTACH`，经 `Debugger.State()` 原样送到命令层。attach 分支调 `Detach`，由目标层逐个线程 `PTRACE_DETACH`（`pkg/target/process.go`）：
 
@@ -577,7 +577,7 @@ ok  	github.com/hitzhangjie/godbgv2/pkg/proc	0.259s
 
 这个测试走的是 `NewDebuggedProcess`（exec 启动），attach 路径的符号层是否一样？一样：attach 之后 `proc.NewTarget` 打开的是同一个二进制的 `/proc/<pid>/exe`，`ModuleData` 的解析与 target 怎么来的无关。用一段临时程序（`AttachTargetProcess` → `proc.NewTarget` → `ModuleData`，不入仓库）对运行中的 fixture 实测，输出与上表一致：`attached pid=..., threads=5`、`moduledata: text=0x401000 size=0xb2ab0 types=0x4b4000..0x4ea639`。
 
-attach 的多线程场景已有冒烟脚本 `testdata/script/ch6.18.1.txt`（`@spawn _fixtures/loop2` + `@attach`，断言 `process ... attached, stopped by SIGSTOP` 与 `thread ... attached`）。`ch9.2.11` 这一节本身还没有专属脚本，上面的命令就是可复现的最小验证。
+attach 的多线程场景已有冒烟脚本 `testdata/script/ch6.18.1.txt`（`@spawn _fixtures/loop2` + `@attach`，断言 `process ... attached, stopped by SIGSTOP` 与 `thread ... attached`）。`ch9.2.03` 这一节本身还没有专属脚本，上面的命令就是可复现的最小验证。
 
 ### 本节小结
 
@@ -586,6 +586,6 @@ attach 的多线程场景已有冒烟脚本 `testdata/script/ch6.18.1.txt`（`@s
 1. **命令形态很小，语义很强。** 只有一个 pid 和一个 `--waitfor` 开关；不给第二个位置参数，不提供"attach 后立即继续"、可配置等待时长/间隔、多客户端。`--waitfor` 等的是"这个 pid 出现"，不是进程名。
 2. **attach 是一次真正的 RPC。** `attachCmd.RunE` 调 `Client.Attach`，经 `rpc` 的 `"Debugger.Attach"`、`debugger.Debugger.Attach`，最后落到 `target.AttachTargetProcess`；本地模式走 `WireLocal` 建好的 `net.Pipe`，headless 模式走 TCP，两条路径共用同一套消息对与实现。早期"attach 不涉及 RPC"的结论已被这一版代码推翻。
 3. **"停稳"和"停全"是目标层的两件脏活。** `PTRACE_ATTACH` 之后循环 `wait` 直到 attach 产生的 `SIGSTOP`（中途信号用 `PTRACE_CONT(sig=0)` 丢弃），再枚举 `/proc/<pid>/task/*` 逐个 attach，并给每个线程装上 `TRACECLONE`/`TRACEFORK`/`TRACEVFORK`/`TRACEEXEC` 选项。
-4. **attach 的真正增量在符号层。** `proc.NewTarget` 从 `/proc/<pid>/exe` 建 ELF/DWARF；`runtime.firstmoduledata` 的解析（全局变量查找、`DW_AT_location` 求址、字段偏移取自 DWARF、类型环检测）是 tag `ch9.2.11` 提交的内容，也是后续变量求值与 goroutine 列表的地基。
+4. **attach 的真正增量在符号层。** `proc.NewTarget` 从 `/proc/<pid>/exe` 建 ELF/DWARF；`runtime.firstmoduledata` 的解析（全局变量查找、`DW_AT_location` 求址、字段偏移取自 DWARF、类型环检测）是 tag `ch9.2.03` 提交的内容，也是后续变量求值与 goroutine 列表的地基。
 
 退出时 `Kind` 决定善后方式：exec/debug 的 tracee 是调试器创建的，`kill`；attach 的 tracee 原本独立运行，`detach` 让它继续。这条区别看似只是分支里的一行 `if`，却是"临时接管别人的进程"这件事在语义上的全部分量。

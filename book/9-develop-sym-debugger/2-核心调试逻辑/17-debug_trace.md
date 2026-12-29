@@ -1,185 +1,78 @@
-## Trace：跟踪点后端
+## trace
+
+trace，在指定位置设置 tracepoint，本质上还是断点，命中后并打印相关位置信息，然后恢复执行；它适合回答"这个函数有没有被调用、调用了多少次"，不适合"想在函数里停下来看看变量"。
 
 ### 实现目标
 
-`trace` 用来回答一个问题：某个函数到底被调用了没有、什么时候被调用。在 godbgv2 里它不是一个独立的顶层命令，而是调试会话里的一条断点族命令——顶层根本没有 `trace`：
+`trace` 是**会话内**命令——先 `exec`/`attach` 进调试会话，再设点；不是 `godbg trace` 那样的顶层子命令，也没有 `--pid`/`--exec`/`--follow-calls`/`--timestamp` 这些选项（那是早期 tinydbg 里顶层 trace 子命令的形态）。会话里 `help trace` 能看到它有多"薄"：
 
 ```text
-$ godbg help trace
-Unknown help topic [`trace`]
+godbg> help trace
+为匹配正则的函数设置跟踪点
+
+trace <regexp>
+  -h, --help   help for trace
 ```
 
-顶层 `godbg` 的子命令只有 `attach/connect/core/debug/exec` 这一族（外加 `completion`/`help`/`version`）；`trace` 注册在会话内的根命令 `debugRootCmd` 上（`cmd/debug/trace.go:48-50`），必须先 `godbg exec`/`attach`/`debug` 进入会话才能用。会话内 `help trace` 只列出 `trace <regexp>` 和一个 `-h`，没有别的 flag；命令只接受一个位置参数（匹配函数名的正则），别名 `t`。
+要做到四件事：唯一参数是正则，匹配**函数全名**，兼容 locspec 的 `/re/` 写法（两端斜杠会被剥掉）；别名 `t`；一次为多个函数设点并逐个回显编号与地址；零匹配、正则非法都当场报错，而不是静默设了 0 个点。
 
-> 历史说明：本书初版这一节写的是 tinydbg 的顶层 `trace` 命令——自带启动/附加参数、逐函数 fanout、返回地址断点、耗时与栈打印。godbgv2 没有沿用这套设计。
-
-本节只讲后端：正则如何变成跟踪点（`pkg/proc/trace.go`），以及命中跟踪点后进程为什么不停下来（`cmd/debug/continue.go`）。命令形态、输出格式与使用取舍放在 9.2.25。
+与 9.2.09 的分工：那节讲后端 `SetTracepoints` 如何把正则变成一批 `TracepointBreakpoint`、命中后 `checkAutoResume`/`passOverStop` 如何恢复执行；本节只讲命令形态、输出与使用取舍。
 
 ### 基础知识
 
-跟踪点（tracepoint）本质上是断点：在函数入口把指令首字节改成 `int3`（0xCC），执行到那里时进程收到 SIGTRAP 停下。和用户断点的唯一区别是"停下之后怎么办"：
+跟踪点有两条实现路线：
 
-- 用户断点：停下来，把控制权交回命令行，等用户决定 `next`/`step`/`continue`；
-- 跟踪点：打印一行"谁被调用了"，然后立刻恢复执行，用户几乎感觉不到中断。
+- **断点式**：在目标函数入口写 `int3`，命中后打印、再越过续跑。可移植性强（复用整条断点链路），但每次命中都要停一次进程、走一次 RPC。
+- **uprobe/eBPF**：把探针挂到用户态地址，事件在内核侧收集。开销小，但依赖内核能力，移植性差。
 
-所以实现一条跟踪点只需要三样东西：一份函数清单、一个筛选条件、一套"命中后自动越过"的机制。前两样属于后端，第三样横跨服务层与命令层。godbgv2 的链路如下（括号内是本节要讲的函数）：
-
-```text
-cmd/debug/trace.go  trace <regexp>
-  └─ api.Client.Trace(pattern)                     契约：pkg/service/api/client.go
-       └─ rpc2.Client.Trace → Debugger.Trace        RPC 与服务层
-            └─ proc.Target.SetTracepoints(pattern)  后端：pkg/proc/trace.go
-                 ├─ regexp.Compile + ListFunctions  候选函数全集
-                 └─ createBreakpoint(fn.Entry, fn.Name, TracepointBreakpoint)
-
-命中：Client.Continue() → StopInfo → checkAutoResume(stop)
-      发现 bp.Tracepoint 后打印 "> <函数名>() <源码位置> (tracepoint)"，
-      再 passOverStop() 还原指令 → PC-- → 单步 → 恢复断点
-```
-
-函数清单来自符号层：`ListFunctions` 遍历 DWARF 的 `DW_TAG_subprogram`，得到每个函数的 `Name/Entry/End`，按入口地址升序缓存在 `BinaryInfo` 上（`pkg/proc/funcs.go`，详见 9.2.32/9.2.100）。其中 `Entry` 就是 `DW_AT_low_pc`，这解释了为什么跟踪点只落在函数入口——"一个函数一条符号记录"能表达的只有这个地址。
-
-返回点和参数不是一条记录能表达的：同一个函数有很多调用点，返回地址因此有很多个；参数和返回值要先按 ABI 找到寄存器或栈槽，再按类型解析。做这两件事需要完整的表达式求值栈，代价远超"打印一行"。godbgv2 选择只做最便宜的那件事。
+godbgv2 只有断点式，而且"跟踪点"不是一个独立对象：它就是一条 `Kind = TracepointBreakpoint` 的逻辑断点（`pkg/proc/breakpoints.go:18`）。由此推出三个直接后果：`breakpoints` 会列出它、`clear`/`toggle` 同样对它生效、它和普通断点共用同一张地址表（同址时按重叠策略处理）。也正因为复用断点，命中时能拿到的只有"函数入口 + 源码位置"，没有参数、没有返回值，也没有返回点。
 
 ### 代码实现
 
-#### 命令层到后端：一条 RPC 完成批量设置
+#### 命令层
 
-**file：cmd/debug/trace.go:26-45（节选）**
+`cmd/debug/trace.go` 很短，四件事全在里面：
 
 ```go
 pattern := args[0]
 if strings.HasPrefix(pattern, "/") && strings.HasSuffix(pattern, "/") && len(pattern) > 1 {
-    pattern = pattern[1 : len(pattern)-1] // 兼容 locspec 的 /regexp/ 定界符
+	pattern = pattern[1 : len(pattern)-1]
 }
 
-tps, err := Client.Trace(pattern) // 一次 RPC 拿回全部跟踪点
+tps, err := Client.Trace(pattern)
 if err != nil {
-    return err
+	return err
 }
 for _, tp := range tps {
-    fmt.Printf("tracepoint %d set at %s (%#x)\n", tp.ID, tp.Name, tp.Addr)
+	fmt.Printf("tracepoint %d set at %s (%#x)\n", tp.ID, tp.Name, tp.Addr)
 }
 ```
 
-命令层没有"循环建断点"的逻辑：正则原样交给后端，拿回结果集再逐条打印。契约是 `Trace(pattern string) ([]Tracepoint, error)`（`pkg/service/api/client.go:104`），结果元素只有三个标量：`Name`（函数名）、`Addr`（函数入口地址）、`ID`（对应断点编号）。RPC 一层只做转接：`rpc2.Client.Trace` 调 `"Debugger.Trace"`，`serverImpl.Trace` 直接转给 `Debugger.Trace`（`pkg/service/rpc2/client.go:176`、`server.go:480`）。十个匹配函数也只走一次 RPC，而不是前端为每个函数各发一次 `CreateBreakpoint`。
+`Use: "trace <regexp>"`、`Aliases: []string{"t"}`（`trace.go:15-22`）；参数个数必须为 1（`trace.go:27-29`）；只注册了 cobra 自动加的 `-h`。输出一行一个跟踪点：编号、函数名、入口地址。
 
-#### 服务层：内部类型转契约类型
+#### 服务层：转成契约类型
 
-**file：pkg/service/debugger/debugger.go:177（省略 d.t == nil 的判空）**
+`api.Client.Trace(pattern) ([]Tracepoint, error)`（`pkg/service/api/client.go:104`）→ `Debugger.Trace`（`debugger.go:177`）：先调 `d.t.SetTracepoints(pattern)`，再把返回的 `[]*proc.Tracepoint`（`Fn` + `Bp`）逐个转成 `api.Tracepoint{Name: tp.Fn.Name, Addr: tp.Bp.Addr, ID: tp.Bp.ID}`。`api.Tracepoint`（`pkg/service/api/types.go:91`）只有 `Name`/`Addr`/`ID` 三个字段——命令层需要的信息就这么多，函数对象与逻辑断点指针都留在后端。后端本体 `Target.SetTracepoints`（`pkg/proc/trace.go:17`）做的是 `regexp.Compile` → `ListFunctions` → 名称匹配 → `createBreakpoint(fn.Entry, fn.Name, TracepointBreakpoint)`，零匹配返回 `no function matches %q`，细节见 9.2.09。
+
+#### 命中时的输出
+
+命中处理在 `cmd/debug/continue.go:137-144`：
 
 ```go
-func (d *Debugger) Trace(pattern string) ([]api.Tracepoint, error) {
-	tps, err := d.t.SetTracepoints(pattern)
-	if err != nil {
-		return nil, err
+if bp.Tracepoint {
+	fmt.Printf("> %s() %s (tracepoint)\n", bp.Loc, bp.Pos)
+	if err := passOverStop(); err != nil {
+		return false, err
 	}
-	out := make([]api.Tracepoint, len(tps))
-	for i, tp := range tps {
-		out[i] = api.Tracepoint{Name: tp.Fn.Name, Addr: tp.Bp.Addr, ID: tp.Bp.ID}
-	}
-	return out, nil
+	return true, nil
 }
 ```
 
-后端的 `*proc.Tracepoint` 绑定的是 `*Function` 与 `*Breakpoint` 两个内部对象，服务层在这里"翻译"成三个标量，把符号层与断点层挡在契约之外。
+`bp.Loc` 是设点时写进逻辑断点的 locspec（这里是函数名），`bp.Pos` 是 `file:line`。`Tracepoint` 这个布尔量由 `toAPIBreakpoint` 从 kind 位推出来（`debugger.go:226`）：`bp.Kind&proc.TracepointBreakpoint != 0`。`checkAutoResume` 返回 true 后 `continueRun` 接着 `Continue`，用户看到的效果就是"程序没停"。
 
-#### 后端核心：SetTracepoints
+#### 同址撞上普通断点
 
-**file：pkg/proc/trace.go**（tag `ch9.2.17` 引入的后端，`kind` 参数由 9.2.25 补齐）
-
-```go
-// Tracepoint 跟踪点（ch9.2.17）：命中时打印位置后自动恢复执行，
-// 与断点的区别是不中断用户流程
-type Tracepoint struct {
-	Fn *Function
-	Bp *Breakpoint
-}
-
-// SetTracepoints 为名称匹配 pattern（正则）的函数批量设置跟踪点
-// （ch9.2.17 后端）。
-func (t *Target) SetTracepoints(pattern string) ([]*Tracepoint, error) {
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("invalid trace pattern %q: %v", pattern, err)
-	}
-
-	fns, err := t.ListFunctions()
-	if err != nil {
-		return nil, err
-	}
-
-	tps := []*Tracepoint{}
-	for _, fn := range fns {
-		if !re.MatchString(fn.Name) {
-			continue
-		}
-		// 跟踪点以 TracepointBreakpoint 类型创建：命中处理时据此
-		// 区分普通断点（打印位置后自动恢复，ch9.2.25）
-		bp, err := t.createBreakpoint(fn.Entry, fn.Name, TracepointBreakpoint)
-		if err != nil {
-			return nil, fmt.Errorf("set tracepoint at %s: %v", fn.Name, err)
-		}
-		tps = append(tps, &Tracepoint{Fn: fn, Bp: bp})
-	}
-	if len(tps) == 0 {
-		return nil, fmt.Errorf("no function matches %q", pattern)
-	}
-	return tps, nil
-}
-```
-
-上面是当前 HEAD 的版本：`createBreakpoint` 比 tag 时多了一个 `kind` 参数。tag `ch9.2.17` 落地时这一行还是 `bp, err := t.CreateBreakpoint(fn.Entry, fn.Name)`——那时 `Breakpoint` 结构里连 `Kind` 字段都还没有，跟踪点与普通断点无从区分；类型位和命中后的自动续跑都是 9.2.25 补上的。
-
-几个要点：
-
-1. `ListFunctions()` 是**无参**的（`pkg/proc/target.go:46`），返回全部函数；正则过滤在后端做。这和 `funcs` 命令"后端给全量、前端过滤"正好相反（9.2.32），是有意的取舍：trace 本来就要为每个匹配项建断点，往返次数比传输量更值钱。
-2. 匹配对象是 DWARF 里的完整函数名（`main.main`、`runtime.main.func1`），`MatchString` **不锚定**：`trace main` 会同时命中 `main.main` 和 `runtime.main` 一族（实测 4 个）。要精确匹配必须自己写 `^main\.main$`。
-3. 每个匹配函数只建一个断点，地址是 `fn.Entry`，位置描述 `loc` 直接取函数名——所以命中时打印出来的是函数名而不是源码行。
-4. 断点类型是 `TracepointBreakpoint`（`pkg/proc/breakpoints.go:18`），它是位集 `BreakpointKind` 的一位，记录"这条断点是谁创建的"，命中处理完全依赖这一位。
-5. 一个都没匹配上时返回 `no function matches "<pattern>"`，而不是静默成功；正则非法时在 `regexp.Compile` 就报错。也没有数量上限：正则宽到包级，就会给成千上万个函数各打一个 `int3`。
-
-#### 命中恢复：Tracepoint 布尔量与自动续跑
-
-`int3` 命中后进程停下，`Continue` 返回 `StopInfo`。命令层判断"这次停是不是跟踪点"的依据是契约里的一个布尔字段：
-
-**file：pkg/service/debugger/debugger.go:226**
-
-```go
-Tracepoint: bp.Kind&proc.TracepointBreakpoint != 0,
-```
-
-**file：cmd/debug/continue.go:116（省略条件断点分支）**
-
-```go
-func checkAutoResume(stop *api.StopInfo) (bool, error) {
-	bp := findBreakpointAt(stop.PID)
-	if bp == nil {
-		return false, nil
-	}
-
-	// 跟踪点（ch9.2.25）：打印命中信息后总是自动继续
-	if bp.Tracepoint {
-		fmt.Printf("> %s() %s (tracepoint)\n", bp.Loc, bp.Pos)
-		if err := passOverStop(); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	return false, nil
-}
-```
-
-`findBreakpointAt` 读寄存器后用 `PC-1` 反查逻辑断点（int3 执行后 PC 已指向下一条指令），与 target 层 `ThreadStoppedAtBreakpoint` 的判定口径一致。打印用的是 `bp.Loc`（trace 传入的函数名）与 `bp.Pos`（`PCToLine` 算出的 `文件:行号`）。
-
-越过断点复用 `continue` 的既有流程 `passOverBreakpoints`：还原原始指令 → PC 回退 1 → 单步执行那条被覆盖的指令 → 重新打上 `int3`。每一步都是独立的 RPC，由客户端编排——后端并没有"命中跟踪点"这个原子操作，只有断点原语。
-
-`continueRun` 的循环因此长这样：`Continue` → `checkAutoResume` 为真就接着 `Continue`，直到遇到真正的用户断点、条件满足的断点或其他停止事件。跟踪点命中时打出的 `thread N stopped at breakpoint 0x…`、`restored breakpoint at 0x…` 两行就是 `passOverStop` 越点时打印的，属于调试器自身的噪音。
-
-#### 跟踪点撞上用户断点时
-
-`createBreakpoint` 的判重规则是：地址上已有物理断点、且新类型**不能重叠**时，直接复用既有逻辑断点（`pkg/proc/breakpoints.go:71-98`）。而 `canOverlap` 只放行 `NextBreakpoint|StepBreakpoint` 这类步进临时断点（同文件 `:31-33`），`TracepointBreakpoint` 不在其中。于是先 `break main.main` 再 `trace /main.main/`：
+先 `break` 再 `trace`（都在 `main.main` 入口 `0x4b3940`）：
 
 ```text
 godbg> break main.main
@@ -190,68 +83,61 @@ godbg> breakpoints
 breakpoint[1] addr:0x4b3940, loc:…/debuggee/loop/main.go:13
 ```
 
-`trace` 报告"设置成功"，但断点记录里没有 `, tracepoint` 后缀，命中时也不会自动续跑——它复用了既有用户断点，逻辑语义以先创建者为准。物理指令只有一处，这是重叠策略的必然结果；想要跟踪语义，就别在同一地址上再放用户断点。
+`trace` 报告"设置成功"，编号也没变，但断点记录里**没有** `, tracepoint`，命中时也不会续跑——它复用了既有逻辑断点，语义以先创建者为准。反过来先 `trace` 再 `break`，结论相反：断点带着 `, tracepoint`，命中即续跑，`break` 等于没生效。根因在 `createBreakpoint`：地址已有物理断点时直接复用逻辑断点，而 `canOverlap` 只放行步进类断点，`TracepointBreakpoint` 不在其中（`breakpoints.go:31-33`）。
 
 ### 执行测试
 
-用仓库自带的调试目标 `_fixtures/loop`（每秒打印一次计数）实跑，`--init` 脚本里依次是下面这些命令。先看正则匹配多个函数的效果：
+调试目标是 `_fixtures/loop`（`-N -l` 构建，非 PIE），源码绝对路径前缀以 `…` 省略。
+
+正则批量匹配——`main.*` 没有锚定，把 `runtime.main` 一族也捞了进来：
 
 ```text
-$ ./godbg exec _fixtures/loop --init trace.txt
-process 1964766 launched, stopped by SIGTRAP
 godbg> trace main.*
 tracepoint 1 set at runtime.main (0x4405e0)
 tracepoint 2 set at runtime.main.func2 (0x440980)
 tracepoint 3 set at runtime.main.func1 (0x46d1e0)
 tracepoint 4 set at main.main (0x4b3940)
 godbg> breakpoints
-breakpoint[1] addr:0x4405e0, loc:…/runtime/proc.go:147, tracepoint
+breakpoint[1] addr:0x4405e0, loc:…/src/runtime/proc.go:147, tracepoint
+breakpoint[2] addr:0x440980, loc:…/src/runtime/proc.go:205, tracepoint
+breakpoint[3] addr:0x46d1e0, loc:…/src/runtime/proc.go:172, tracepoint
 breakpoint[4] addr:0x4b3940, loc:…/debuggee/loop/main.go:13, tracepoint
 ```
 
-上面只列了第 1、4 条，2、3 两条同样带 `, tracepoint`。`main.*` 顺带命中了 `runtime.main` 一族，可见匹配的是完整函数名、且不带锚定。再看命中（换一个只设 `main.main` 的会话，便于观察单次命中）：
+想窄就加锚定（`^main\.`）或直接写函数名。再看命中：先让程序停在循环体，跟踪一个每轮都被调用的函数，然后 `continue`——命中跟踪点不会返回，一路跑到下一个普通断点才停：
 
 ```text
-godbg> trace /main.main/
-tracepoint 1 set at main.main (0x4b3940)
+godbg> break main.go:16
+breakpoint 1 added at 0x4b3971 (…/debuggee/loop/main.go:16)
 godbg> continue
-> main.main() …/debuggee/loop/main.go:13 (tracepoint)
-thread 1964725 stopped at breakpoint 0x4b3940
-restored breakpoint at 0x4b3940
-thread 1964725 status: stopped: interrupt
-> …/runtime/sys_linux_amd64.s:558 (pc: 0x4788a3)
-stop all threads now
-continue ok
+thread 2107 status: stopped: trace/breakpoint trap
+> …/debuggee/loop/main.go:16 (pc: 0x4b3972)
+godbg> trace /time\.Sleep/
+tracepoint 2 set at time.Sleep (0x473380)
+godbg> continue
+thread 2107 stopped at breakpoint 0x4b3971
+restored breakpoint at 0x4b3971
+> time.Sleep() …/src/runtime/time.go:305 (tracepoint)
+thread 2107 stopped at breakpoint 0x473380
+restored breakpoint at 0x473380
+thread 2107 status: stopped: trace/breakpoint trap
+> …/debuggee/loop/main.go:16 (pc: 0x4b3972)
 ```
 
-（输出里省略了被调试进程自己打印的 `pid: … loop: N`。）关键在最后几行的顺序：命中跟踪点后 `continue` **没有返回**，程序继续在自己的循环里跑，直到外部 SIGINT 才停下并打印 `status: stopped: interrupt`。这验证了"打印后自动续跑"；紧跟命中行的 `stopped at breakpoint`/`restored breakpoint` 是 `passOverStop` 越点时的输出，不是新的断点。
+（`stop all threads now`/`continue ok` 之类收尾行从略。）三件事同屏可见：`> … (tracepoint)` 是命中行；紧跟的 `stopped at breakpoint`/`restored breakpoint` 是 `passOverStop` 越点时打的噪音，不是新的停止；最后停的是 `main.go:16` 的普通断点，说明跟踪点没拦住程序。
 
-手敲 `continue` 需要 Ctrl+C 收尾，仓库的 smoke 脚本把这一步自动化了（`testdata/script/ch9.2.25.txt`）：
+一个如实记录的细节：跟踪点落在函数入口，而 Go 函数入口是栈检查指令，栈需要扩容时会跳回入口重来，于是**同一次调用可能打印两行**（9.2.13 讨论过这个"同一函数执行两次的假象"）。实测同一次 `time.Sleep` 调用，三次运行分别打印 1、2、2 行，`hit` 计数与打印行数一致。读 trace 输出时按"命中事件"理解，别当严格的调用次数。
+
+smoke 脚本把这条链路固化了（设点、`breakpoints` 标记、命中打印、SIGINT 收尾）：
 
 ```bash
-$ ./scripts/smoke.sh ch9.2.25
-smoke: running testdata/script/ch9.2.25.txt
+$ ./scripts/smoke.sh ch9.2.17
+smoke: running testdata/script/ch9.2.17.txt
 smoke: all passed
 ```
 
-脚本断言：`trace /main.main/` 输出 `tracepoint <id> set at main.main (0x4b3940)`；`breakpoints` 行尾带 `tracepoint`；`continue` 命中后打印 `> main.main() … main.go:13 (tracepoint)`；最后外部 SIGINT 让线程停在 `stopped: interrupt`。错误分支也实测过（cobra 的 Usage 段省略）：`trace /NoSuchFunctionZZZ/` 返回 `Error: no function matches "NoSuchFunctionZZZ"`。
+错误分支也实测过（cobra 的 Usage 段省略）：`trace nosuchfunc` → `Error: no function matches "nosuchfunc"`；`trace /[/` → `Error: invalid trace pattern "["` 开头的正则编译错误。
 
 ### 本节小结
 
-godbgv2 的 trace 后端只有一个不到 50 行的文件，却把"符号 → 断点 → 自动续跑"这条链路串完了：`SetTracepoints` 把正则变成一批 `int3`，`TracepointBreakpoint` 这一位让命中处可以被识别，`checkAutoResume` 让进程透明地继续。跟踪点不是后端的一个独立概念，它只是断点的一个 kind。
-
-能力边界（命令形态与输出细节见 9.2.25）：
-
-| 能力 | godbgv2 |
-|---|---|
-| 入口跟踪点 | 有：`trace <regexp>` 批量设置，别名 `t` |
-| 函数返回点 / 耗时统计 | 无：只有入口，`FunctionReturnLocations` 之类不存在 |
-| 参数 / 返回值打印 | 无：`api.Breakpoint` 只有 `Tracepoint bool`，连字符串参数也不打 |
-| `--follow-calls`（fanout 深度） | 无：没有调用关系分析，正则只匹配函数名 |
-| `--stack`（命中时打印调用栈） | 无：没有帧展开 |
-| eBPF / uprobe | 无：未实现 |
-| 自带目标（启动/附加参数） | 无：必须先在会话内 |
-
-在"做多少"这件事上，delve 的顶层 `dlv trace <regexp>` 给出了另一个极端：它支持 `-e/--exec`、`-p/--pid` 自带目标，`--follow-calls` 按深度展开函数体里的调用，`-s/--stack` 打印调用栈，`--timestamp` 用入口/返回两个断点的时间差算耗时，另外还有实验性的 `--ebpf`。这些能力各自都要一整套配套（AST 或反汇编分析、CFI 栈展开、ABI 与类型解析），godbgv2 一件都没做——这是有意收窄，不是欠债。读者在 9.2.25 看到命令为什么这么"素"时，答案就在这里。
-
-最后是一个实践提醒：正则要写窄。`SetTracepoints` 对每个匹配函数都创建一个断点，没有数量上限；在我们的测试环境里，`trace ^fmt\.`（57 个函数）约 0.2 秒完成，而 `trace ^runtime\.`（该二进制里 1893 个函数）长时间不返回。跟踪点适合钉住少数几个热点函数，不适合当包级过滤器用。
+`trace` 的正则只是"批量设断点"的语法糖，跟踪点也不是新对象，而是 `TracepointBreakpoint` 这一位 kind；命令层做的全部工作就是剥掉 `/re/` 的斜杠、把参数交给后端、把返回的三元组逐行打印。真正让它"跟踪"而不是"调试"的，是命中后 `checkAutoResume` 里那次 `passOverStop` 加续跑——它是 9.2.15 条件断点自动续跑框架的第二个使用者。取舍也就清楚了：观测调用发生用 `trace`，要停在函数里查变量用 `break`；两者不要放在同一地址上。
