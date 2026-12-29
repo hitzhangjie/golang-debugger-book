@@ -1,207 +1,204 @@
 ## 核心调试命令
 
-在第5章《调试器概貌》我们分析了下调试器的功能性需求、非功能性需求、大致的实现方案，第6章紧跟着介绍了指令级调试器的设计实现，第7章介绍了与调试器写作紧密相关的 ELF 文件格式、编译器、链接器、加载器的工作原理以及地址换算，第8章专门介绍了调试信息对源程序数据和指令、进程运行时视图的描述，以及 Go 工具链如何生成、如何读取这些信息。9.1开头对现代调试器的整体架构进行了介绍，本节就是要重点介绍每个调试功能的实现了。
+在第 5 章《调试器概貌》中，我们分析了调试器的功能性需求、非功能性需求，以及大致的实现方案；第 6 章介绍了指令级调试器的设计实现；第 7 章介绍了与调试器开发紧密相关的 ELF 文件格式、编译器、链接器、加载器的工作原理以及地址换算；第 8 章介绍了 DWARF 如何描述源程序的数据、指令和运行时视图；9.1 节又对现代调试器的整体架构做了介绍。从这一节开始，我们就进入各个调试命令的具体设计与实现。
 
-在开始前，我们再次重申下调试器的功能性需求、非功能性需求，以及大致的技术方案。对于列出的完整的功能列表，由于篇幅和时间限制，我们没法做到全部实现、逐一介绍，因此我们会特别说明各个功能会实现到什么程度。由于我们的demo tinydbg是在 `go-delve/devle` 上裁剪、修改而来，所以我们可以直接标注清楚每个功能点我们做到了什么程度、相比delve的变化，方便大家了解。
+在开始前，我们再次重申调试器的功能性需求、非功能性需求，以及大致的技术方案。对于列出的完整功能列表，由于篇幅和时间限制，我们没法做到全部实现、逐一介绍，因此会特别说明每项功能计划做到什么程度。配套实现 godbgv2 是一个从零编写、以学习为目的的 Go 符号级调试器，面向 linux/amd64，提供 native backend。后文每个小节都会对应一个 godbgv2 tag（如 `ch9.2.22`），读者可以用 `git checkout` 复现该节完成时的代码。
+
+为了把“本书是否支持”和“dlv 是否支持”放在一起对照，下面的表格为每条命令列出了两列状态：
+
+> 图例：计划支持表示本书最终是否支持该能力；dlv是否支持表示 go-delve/delve 是否提供对应能力。Y 表示是，N 表示否。本节描述的是最终的能力口径，不记录当前实现进度。
 
 ### 支持多种调试对象
 
-| 命令         | 描述                           | 对象类型        | 是否实现 | dlv是否实现 |
-| ------------ | ------------------------------ | --------------- | -------- | ----------- |
-| godbg attach | 调试一个正在运行中的process    | process         | Y        | Y           |
-| godbg exec   | 启动并调试指定的go executable  | executable      | Y        | Y           |
-| godbg debug  | 调试当前go main module         | go main package | Y        | Y           |
-| godbg test   | 调试当前go package中的测试函数 | go test package | N        | Y           |
-| godbg core   | 启动并调试指定的coredump       | coredump        | Y        | Y           |
+| godbg 命令 | 对象类型 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg attach <pid>` | process | 调试一个正在运行的进程；支持 `--waitfor`（等待指定 pid 出现） | Y | Y |
+| `godbg exec <prog> [args...]` | executable | 启动并调试指定的可执行文件；支持 `--` 之后的参数透传和 `--disable-aslr` | Y | Y |
+| `godbg debug [dir\|file] [-- args...]` | go main package | 编译并调试 main 包；固定 `-gcflags=all=-N -l`、`-ldflags=-compressdwarf=false`，产物为 `__debug_bin__` | Y | Y |
+| `godbg test` | test package | 调试测试函数 | N | Y |
+| `godbg core <corefile> <executable>` | core dump | 读取并调试 core 文件 | Y | Y |
+| `godbg connect <addr>` | remote | 连接 headless 调试服务端；只支持 TCP | Y | Y |
 
 > ps：为什么不支持 `godbg test` ？
 >
-> go语言有原生的单元测试框架，`go test` 大家对此应该不陌生，对于测试包的调试，我们可以这样做：`go test -c -ldflags 'all=-N -l'` 然后再 `godbg exec ./xxxx.test`，但是如果能够一条命令 `godbg test` 搞定上述构建、运行测试的操作，会便利一点。
+> Go 语言有原生的单元测试框架，`go test` 大家对此应该不陌生。对于测试包的调试，我们可以先执行 `go test -c -gcflags 'all=-N -l'`，然后再 `godbg exec ./xxxx.test`；如果把上述构建、运行测试的操作合并成一条 `godbg test`，用起来会便利一点。
 >
-> 尽管如此，但这个并不涉及增量的核心调试逻辑，只是一个编译构建、启动测试的优化，为了让tinydbg更加精简、节省介绍篇幅，我们移除了原来dlv的实现逻辑。
+> 尽管如此，但这并不涉及增量的核心调试逻辑，只是一个编译构建、启动测试上的优化。为了让 godbgv2 更加精简、节省介绍篇幅，我们不实现 `godbg test`。dlv 提供 `dlv test`。
 
 ### 支持多种调试模式
 
-| 命令                               | 模式                                                   | 是否实现 | dlv是否实现           |
-| ---------------------------------- | ------------------------------------------------------ | -------- | --------------------- |
-| godbg debug/exec/attach            | 本地调试模式                                           | Y        | Y                     |
-| godbg debug/exec/attach --headless | 启动调试服务器，允许调试客户端远程连接 (JSON-RPC)      | Y        | Y                     |
-| godbg connect                      | 启动调试客户端，连接远程调试服务器                     | Y        | Y                     |
-| godbg dap                          | 启动调试服务器，且支持DAP协议，允许VSCode等通过DAP集成 | N        | Y                     |
-| godbg trace                        | 跟踪程序执行的函数                                     | bp-based | bp-based + ebpf-based |
-| godbg <...> --disable-aslr         | 禁用ASLR地址随机化                                     | N        | Y                     |
-| godbg --backend=gdb/lldb/rr        | 使用其他调试器实现代替native实现                       | N        | Y                     |
+| godbg 命令/选项 | 模式 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- |
+| `godbg debug/exec/attach` | 本地调试；本地也走进程内 RPC（`net.Pipe`），见 9.2.16 | Y | Y |
+| `godbg debug/exec/attach --headless --listen <addr>` | 启动调试服务器，允许调试客户端远程连接（JSON-RPC，基于标准库 `net/rpc/jsonrpc`）；只支持 TCP | Y | Y |
+| `godbg connect <addr>` | 启动调试客户端，连接远程调试服务器；只支持 TCP | Y | Y |
+| `godbg exec/debug --disable-aslr` | 禁用 ASLR 地址随机化；通过 `setarch -R` 实现 | Y | Y |
+| `godbg dap` | 启动 DAP 服务端，允许 VSCode 等通过 DAP 集成 | N | Y |
+| `godbg trace [package] regexp` | 顶层“编译并跟踪程序执行”的命令，和调试会话内的 `godbg> trace` 不是同一条命令 | N | Y |
+| `godbg --backend=gdb/lldb/rr` | 使用其他调试器后端代替 native backend | N | Y |
+| `godbg --accept-multiclient` | 同一调试服务端接受多个客户端 | N | Y |
 
-> ps: 描述下这里的裁剪逻辑？
+> **关于两条 `trace` 命令**：`godbg trace <package> <regexp>` 是顶层命令，定位与 `dlv trace` 相同，都是“编译并运行程序、跟踪匹配正则的函数”；`dlv trace` 还提供 `--follow-calls`（按调用深度跟踪子调用）、`--stack`（输出指定深度的栈）、`--ebpf` 等选项。调试会话内的 `godbg> trace <locspec>` 则是断点族命令，在 locspec 命中的位置设置跟踪点，命中时打印一条位置信息后自动继续，见 9.2.17 和 9.2.25。两者不是同一条命令：本节这里的 `godbg trace` 指顶层命令，调试会话内的 `trace` 见“断点相关操作”。
+
+> ps：为什么这里有不少能力标成了“不计划支持”？
 >
-> 1. 为什么去掉 `godbg dap` 支持？
+> dlv 的 DAP 服务和 headless 服务端类似，只是把协议编解码换成了 DAP，主要方便 VSCode 等 IDE 集成，并不是符号级调试器的核心逻辑。本书不实现它，读者知道它的用途即可；要做到 dlv 那样，还需要补上 DAP 消息编解码与会话状态映射。
 >
->    - 也是以--headless模式启动调试器服务端，只是协议编解码逻辑不是使用JSON-RPC，而是使用DAP；
->    - 尽管DAP是VSCode等IDE与调试器进行集成的一个流行的协议，但是它并不是调试器核心逻辑，我们知道它的用途即可；
-> 2. 为什么去掉 `godbg tracepoint` 的ebpf-based实现？
+> dlv 的顶层 `trace` 还提供 eBPF 版的实现，而 eBPF 子系统细节很多，介绍 eBPF 的原理和程序编写会花不少篇幅。断点方式的跟踪在内容上更紧凑，也可以把跟踪的基本原理讲清楚，godbgv2 只为调试会话提供断点型 `trace`；若要补齐顶层 `trace`，还需要另做非交互式跟踪会话以及 `--follow-calls`、`--stack` 等选项。关于 eBPF 跟踪，读者可以在扩展阅读部分了解 [go-ftrace](https://github.com/hitzhangjie/go-ftrace) 的设计实现。
 >
->    - ebpf-based tracing这部分细节非常多，介绍Linux ebpf子系统、ebpf程序编写会花非常多篇幅；
->    - breakpoint-based tracing在内容上更紧凑，也可以实现tracing能力，尽管它性能比较差；
->    - 我们在扩展阅读部分提到了 ebpf-based tracing工具 [go-ftrace] 的设计实现，读者可以在这里了解更多；
-> 3. 为什么去掉对禁用ASLR的支持？
+> 支持不同后端的工作量也不小：接入 gdb、Mozilla rr 需要支持 GDB remote serial protocol（gdbserial），接入 lldb 又要适配它自己的接口和模型，之后还需要抹平不同后端在寄存器、内存、断点、继续执行等方面的差异。godbgv2 的目标平台是 linux/amd64，先把 native backend 这一条路径的实现讲清楚，其他后端在扩展阅读里讨论。
 >
->    - 这个之前我们介绍过ASLR是什么；
->    - 大家了解它对程序加载、程序调试（特别是保存会话并进行自动化调试）的影响即可。
-> 4. 为什么去掉 `godbg --backend` 的实现？
->
->    - 支持不同backend实现涉及到gdbserial支持，以及与gdb、mozillar rr对接，代码量大、介绍起来篇幅大；
->    - 支持lldb和支持gdb类似，而且我们对dlv项目已经裁剪到只支持linux/amd64，保留macOS lldb支持没意义；
->    - 先让大家掌握linux/amd64下的native backend实现，才是本书重点，我们会在扩展部分介绍如何进行这方面的扩展；
->
-> 通过这里的部分裁剪，我们保留了符号级调试器的核心设计实现，而且篇幅也不会拉的很长，比较适合读者朋友学习。
+> 多客户端则要求每个连接拥有独立的调试会话。godbgv2 的调试服务按单客户端会话设计，要做 `--accept-multiclient` 必须补上会话隔离，相关设计见 9.3.108。
 
 ### 支持常见调试操作
 
 #### 执行相关操作
 
-| 命令             | 别名 | 描述                                                         | 是否实现 | dlv是否实现 |
-| ---------------- | ---- | :----------------------------------------------------------- | -------- | ----------- |
-| call             | -    | Resumes process, injecting a function call.                  | Y        | Y           |
-| continue         | c    | Run until breakpoint or program termination.                 | Y        | Y           |
-| next             | n    | Step over to next source line.                               | Y        | Y           |
-| restart          | r    | Restart process.                                             | Y        | Y           |
-| step             | s    | Single step through program.                                 | Y        | Y           |
-| step-instruction | si   | Single step a single cpu instruction.                        | Y        | Y           |
-| stepout          | so   | Step out of the current function.                            | Y        | Y           |
-| rewind           |      | Run backwards until breakpoint or start of recorded history. | N        | Y           |
-| checkpoints      |      | Print out info for existing checkpoints.                     | N        | Y           |
-| rev              |      | 类似gdb rnext, rstep...改变next、step、continue的direction   | N        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> call <func>(<args>)` | — | 在调试过程中注入一次函数调用 | Y | Y |
+| `godbg> continue` | c | 运行到下一个断点或进程结束 | Y | Y |
+| `godbg> next` | n | 执行到下一源码行，不进入函数调用 | Y | Y |
+| `godbg> restart` | r | 重新启动被调试进程 | N | Y |
+| `godbg> step` | s | 源码级单步进入下一行（进入函数调用） | Y | Y |
+| `godbg> step-instruction` | si、stepi | 单步执行一条 CPU 指令 | Y | Y |
+| `godbg> next-instruction` | ni、nexti | 单步执行一条 CPU 指令，遇到函数调用时跳过 | Y | Y |
+| `godbg> stepout` | so | 执行到当前函数返回 | Y | Y |
+| `godbg> rewind` | — | 反向运行到断点或记录历史的起点（依赖 rr backend） | N | Y |
+| `godbg> checkpoints` | — | 打印已有 checkpoint 信息（依赖 rr backend） | N | Y |
+| `godbg> rev` | — | 类似 gdb 的 rnext、rstep，改变 next、step、continue 的执行方向（依赖 rr backend） | N | Y |
 
-> ps: 描述下这里不支持 rewind、checkpoints、rev 操作的原因？
+这些执行控制相关的操作中，最需要区分的是单步命令的语义：`next` 是源码级的“执行到下一行，跳过函数调用”，`step` 是源码级的“进入被调用函数”，而 `step-instruction`（si）和 `next-instruction`（ni）才是指令级单步，后者在单步一条 CPU 指令时还会跳过函数调用。采用源码级单步作为默认的 `next`/`step`，符合源级调试器的直觉；需要逐条查看机器指令时，再使用 `si`/`ni`，这样命令行语义也更接近 dlv。
+
+`restart` 用来重新启动被调试进程。它需要重新拉起目标、重新装载符号并恢复断点，属于调试会话生命周期上的功能，本书不把它列入核心章节，dlv 支持这条命令。
+
+> ps：为什么不支持 rewind、checkpoints、rev 操作？
 >
-> mozilla rr，使得一次录制后就可以稳定重放调试过程、确定性地进行调试，方便我们定位到故障源头，移除它的原因主要有：
+> Mozilla rr 使得一次录制后就可以稳定重放调试过程、确定性地进行调试，方便我们定位到故障源头。不支持这些能力的原因主要有：
 >
-> 1) 尽管在此基础上构建起确定性调试很美好，但是设计实现也会让调试器本身变得很复杂；
->    - 通过gdbserial与rr通信；
->    - 必要时与rr进行交互改变程序执行方向；
->    - 代码实现上要补充大量正向执行、反向执行的控制逻辑；
-> 2) rev改变程序执行方向的操作（影响命令next/step的方向），以及continue的反向版本rewind，这些功能的实现依赖rr backend；
-> 3) checkpoints的功能实现也依赖rr；
+> 1) 尽管在此基础上构建确定性调试很美好，但是设计实现也会让调试器本身变得很复杂：需要通过 gdbserial 与 rr 通信，必要时还要与 rr 交互改变程序执行方向，代码上要补充大量正向执行、反向执行的控制逻辑；
+> 2) rev 改变程序执行方向（影响 next、step、continue 的方向），以及 continue 的反向版本 rewind，这些功能都依赖 rr backend；
+> 3) checkpoints 的功能实现也依赖 rr。
 >
-> 我们会在扩展阅读部分介绍 mozilla rr 的录制、重放原理，以及如何集成它，但是我们不会在 demo tinydbg 中保留这部分实现逻辑。
+> 我们会在扩展阅读部分介绍 Mozilla rr 的录制、重放原理，以及如何集成它，但是不会在 godbgv2 中实现这部分逻辑。
 
 #### 断点相关操作
 
-| 命令        | 别名 | 描述                                         | 是否实现 | dlv是否实现 |
-| ----------- | ---- | -------------------------------------------- | -------- | ----------- |
-| break       | b    | Sets a breakpoint.                           | Y        | Y           |
-| breakpoints | bp   | Print out info for active breakpoints.       | Y        | Y           |
-| clear       |      | Deletes breakpoint.                          | Y        | Y           |
-| clearall    |      | Deletes multiple breakpoints.                | Y        | Y           |
-| condition   | cond | Set breakpoint condition.                    | Y        | Y           |
-| on          |      | Executes a command when a breakpoint is hit. | Y        | Y           |
-| toggle      |      | Toggles on or off a breakpoint.              | Y        | Y           |
-| trace       | t    | Set tracepoint.                              | Y        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> break <locspec> [if <condition>]` | b | 设置断点；支持 locspec 的各种形式、命名断点和条件断点 | Y | Y |
+| `godbg> breakpoints` | bp | 列出断点及其地址、命中计数、启用状态 | Y | Y |
+| `godbg> clear` | — | 删除指定断点 | Y | Y |
+| `godbg> clearall` | — | 删除全部断点 | Y | Y |
+| `godbg> condition <breakpoint> [<boolexpr>]` | cond | 设置或清除条件断点的条件 | Y | Y |
+| `godbg> on` | — | 断点命中时执行一条命令 | N | Y |
+| `godbg> toggle` | — | 启用或禁用断点 | Y | Y |
+| `godbg> trace <locspec>` | t | 会话内的跟踪点：按 locspec 批量设置，命中时打印位置后自动继续 | Y | Y |
+| `godbg> watch [-r\|-w\|-rw] <expr>` | — | 设置硬件监视点，监视内存地址的读写 | Y | Y |
 
-这些断点相关的操作，是比较常用的核心调试命令，这些操作的实现都会予以保留、介绍。
+这些断点相关的操作，是比较常用的核心调试命令，这些操作的实现我们也会在后面的小节中详细介绍。
+
+> ps：为什么不支持 `godbg> on`？
+>
+> dlv 的 `on` 会在断点命中时自动执行命令，实现上依赖 starlark。starlark 能让调试会话按脚本自动推进，但它不是符号级调试的核心逻辑。本书会在 9.3.100 介绍如何集成 starlark，godbgv2 本身不实现 `on`；若要做得和 dlv 一样，还需要引入 starlark 运行时并提供调试操作的绑定。
 
 #### 数据读写操作
 
-| 命令       | 别名 | 描述                                             | 是否实现 | dlv是否实现 |
-| ---------- | ---- | ------------------------------------------------ | -------- | ----------- |
-| args       |      | Print function arguments.                        | Y        | Y           |
-| display    |      | Disassembler.                                    | Y        | Y           |
-| examinemem | x    | Examine raw memory at the given address.         | Y        | Y           |
-| locals     |      | Print local variables.                           | Y        | Y           |
-| print      | p    | Evaluate an expression.                          | Y        | Y           |
-| regs       |      | Print contents of CPU registers.                 | Y        | Y           |
-| set        |      | Changes the value of a variable.                 | Y        | Y           |
-| vars       |      | Print package variables.                         | Y        | Y           |
-| whatis     |      | Prints type of an expression.                    | Y        | Y           |
-| ptype      |      | Print type details, including fields and methods | Y        | N           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> args` | — | 打印函数实参 | Y | Y |
+| `godbg> display` | — | 每次停止时打印表达式的值 | Y | Y |
+| `godbg> examinemem` | x | 查看给定地址处的内存 | Y | Y |
+| `godbg> locals` | — | 打印局部变量 | Y | Y |
+| `godbg> print` | p | 求值并打印表达式 | Y | Y |
+| `godbg> regs` | — | 查看 CPU 寄存器 | Y | Y |
+| `godbg> set` | — | 修改变量、内存或寄存器的值 | Y | Y |
+| `godbg> vars` | — | 打印包级变量 | Y | Y |
+| `godbg> whatis` | — | 打印表达式的类型 | Y | Y |
+| `godbg> ptype` | — | 打印类型详情，包括字段和方法集 | Y | N |
 
-这些读写寄存器、读写内存、查看实参、查看局部变量、打印变量、查看表达式类型、查看类型细节相关的操作，是调试过程中比较常用的核心调试命令，这些操作的实现我们也会予以保留、介绍。值得一提的是，gdb中的调试操作ptype可以打印一个变量的类型细节信息，dlv中的类似操作是whatis，但是whatis只能打印类型的字段信息，不能打印出类型上定义的方法集，这样的话就不是很方便。
+这些读写寄存器、读写内存、查看实参、查看局部变量、打印变量、查看表达式类型、查看类型细节相关的操作，是调试过程中比较常用的核心调试命令，这些操作的实现我们也会在后面一一介绍。值得一提的是，gdb 中的 ptype 可以打印一个变量的类型细节信息，dlv 中类似的命令是 whatis，但是 whatis 只能打印类型的字段信息，不能打印出类型上定义的方法集，所以不是很方便。
 
-所以我们希望支持一个新的调试命令ptype，这个过程中也可以让读者朋友们活学活用DWARF来进行调试器的功能扩展。
+所以我们希望支持一个新的调试命令 `ptype`，这个过程也可以让读者朋友们活学活用 DWARF 来进行调试器的功能扩展。
 
 #### 线程协程切换
 
-| 命令       | 别名 | 描述                                    | 是否实现 | dlv是否实现 |
-| ---------- | ---- | --------------------------------------- | -------- | ----------- |
-| goroutine  | gr   | Shows or changes current goroutine      | Y        | Y           |
-| goroutines | grs  | List program goroutines.                | Y        | Y           |
-| thread     | tr   | Switch to the specified thread.         | Y        | Y           |
-| threads    |      | Print out info for every traced thread. | Y        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> goroutine [<id>]` | gr | 显示或切换当前 goroutine | Y | Y |
+| `godbg> goroutines` | grs | 列出全部 goroutine | Y | Y |
+| `godbg> thread <id>` | tr | 切换到指定线程 | Y | Y |
+| `godbg> threads` | — | 列出全部被跟踪线程 | Y | Y |
 
-不同编程语言提供的并发编程接口也不同，如C、C++、Java、Rust等提供了面向线程的并发编程接口，而Go不同它提供的是面向协程goroutine的并发编程接口。但是软件调试在支持保护模式的操作系统上，调试的实现本质上是利用了内核提供的能力，比如Linux下基于ptrace操作实现对进程指令、数据的读写控制，实现对进程调度的控制、状态获取等等。Go比较特殊的是它实现了一个面向goroutine的调度系统，俗称GMP调度。P这个虚拟处理器资源上的任务队列（待调度执行的G），最终是由M执行的。G的调度由Go运行时GMP调度器调度，线程M的调度则由内核调度器控制，而调试器就是通过ptrace系统调用来影响内核对目标调试线程的调度，从而实现调试。
+不同编程语言提供的并发编程接口也不同，如 C、C++、Java、Rust 等提供了面向线程的并发编程接口，而 Go 不同，它提供的是面向协程 goroutine 的并发编程接口。但是软件调试在支持保护模式的操作系统上，调试的实现本质上是利用了内核提供的能力，比如 Linux 下基于 ptrace 操作实现对进程指令、数据的读写控制，实现对进程调度的控制、状态获取等等。Go 比较特殊的是它实现了一个面向 goroutine 的调度系统，俗称 GMP 调度。P 这个虚拟处理器资源上的任务队列（待调度执行的 G），最终是由 M 执行的。G 的调度由 Go 运行时 GMP 调度器调度，线程 M 的调度则由内核调度器控制，而调试器就是通过 ptrace 系统调用来影响内核对目标调试线程的调度，从而实现调试。
 
-所以，对于Go调试器，为了更灵活地控制，需要知道当前有哪些线程 `threads`、有哪些协程 `goroutines`，以及在此基础上实现线程切换 `thread n`、协程切换 `goroutine m`。
+所以，对于 Go 调试器，为了更灵活地控制，需要知道当前有哪些线程 `threads`、有哪些协程 `goroutines`，以及在此基础上实现线程切换 `thread n`、协程切换 `goroutine m`。
 
 #### 调用栈相关操作
 
-| 命令     | 别名 | 描述                                                            | 是否实现 | dlv是否实现 |
-| -------- | ---- | --------------------------------------------------------------- | -------- | ----------- |
-| stack    | bt   | Print stack trace.                                              | Y        | Y           |
-| frame    |      | Set the current frame, or execute command on a different frame. | Y        | Y           |
-| up       |      | Move the current frame up.                                      | Y        | Y           |
-| down     |      | Move the current frame down.                                    | Y        | Y           |
-| deferred |      | Executes command in the context of a deferred call.             | Y        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> stack` | bt | 打印当前线程的调用栈（按 `.debug_frame` CFI 逐帧回溯） | Y | Y |
+| `godbg> frame` | — | 选择当前栈帧，或在指定栈帧上执行命令 | Y | Y |
+| `godbg> up` | — | 将当前栈帧上移一层 | Y | Y |
+| `godbg> down` | — | 将当前栈帧下移一层 | Y | Y |
+| `godbg> deferred` | — | 在某个 defer 调用的上下文中执行命令 | Y | Y |
 
-这部分是跟调用栈相关的操作，bt查看调用栈、frame选择栈帧查看栈帧内的参数、变量状态，up、down方便我们在调用栈中移动，本质上和frame操作一样。deferred比较特殊，是面向Go语言defer函数的特别支持，我们一个函数可以有多个defer函数调用，`defer <n>` 可以方便对第n个defer函数添加断点，并且能够在执行到该处时执行特定的命令，如打印locals。
+这部分是跟调用栈相关的操作，bt 查看调用栈、frame 选择栈帧查看栈帧内的参数和变量状态，up、down 方便我们在调用栈中移动，本质上和 frame 操作一样。deferred 比较特殊，是面向 Go 语言 defer 函数的特别支持，一个函数可以有多个 defer 函数调用，`defer <n>` 可以方便地对第 n 个 defer 函数添加断点，并且能够在执行到该处时执行特定的命令，如打印 locals。
 
-这些对于Go语言来说是比较常用的核心调试命令，我们均保留并予以介绍。
+这些对于 Go 语言来说是比较常用的核心调试命令，我们会在后面的小节中逐一介绍。
 
 #### 源码相关操作
 
-| 命令        | 别名   | 描述                          | 是否实现 | dlv是否实现 |
-| ----------- | ------ | ----------------------------- | -------- | ----------- |
-| list        | ls / l | Show source code.             | Y        | Y           |
-| disassemble | disass | Disassembler.                 | Y        | Y           |
-| types       |        | Print list of types.          | Y        | Y           |
-| funcs       |        | Print list of functions.      | Y        | Y           |
-| libraries   |        | List loaded dynamic libraries | Y        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> list [loc]` | ls、l | 按当前上下文或 locspec 展示源码，前后各 5 行，`=>` 标记当前行 | Y | Y |
+| `godbg> disassemble [address]` | disass | 反汇编机器指令 | Y | Y |
+| `godbg> types` | — | 打印类型列表 | Y | Y |
+| `godbg> funcs <regexp>` | — | 按正则列出函数 | Y | Y |
+| `godbg> libraries` | — | 列出已加载的动态库 | N | Y |
 
-这部分是跟源代码相关的操作，如查看源码、反汇编源码、查看类型列表、函数列表，以及源码依赖的共享库列表。这部分中list、disassemble是比较常用的操作，是我们重点介绍的对象。types、funcs在我们介绍通过DWARF可以获取什么的用例演示时已经介绍过了。
+这部分是跟源代码相关的操作，如查看源码、反汇编源码、查看类型列表、函数列表，以及源码依赖的共享库列表。这部分中 list、disassemble 是比较常用的操作，是我们重点介绍的对象。types、funcs 在我们介绍通过 DWARF 可以获取什么的用例演示时已经介绍过了。`libraries` 涉及动态库的加载与解析，不在本书的范围内；要实现它，需要遍历动态链接器的加载映射并定位已加载共享库的路径和地址范围，涉及动态加载器的细节，因此不纳入本书主线。
 
 #### 脚本自动化调试
 
-| 命令    | 别名 | 描述                                                | 是否实现               | dlv是否实现                                 |
-| ------- | ---- | --------------------------------------------------- | ---------------------- | ------------------------------------------- |
-| source  |      | Executes a file containing a list of delve commands | script of dlv commands | script of dlv commands + script of starlark |
-| sources |      | Print list of source files.                         | Y                      | Y                                           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> source` | — | 执行包含调试命令的脚本文件 | N | Y |
+| `godbg> sources` | — | 打印源文件列表 | Y | Y |
 
-自动化调试过程中，我们会写好一些调试命令，然后调试会话中source后执行，这个用的可能不多，但是在特定场景下还是有点用处的，我们也需要简单介绍下。
+自动化调试过程中，我们会写好一些调试命令，然后在调试会话中 source 后执行，这个用的可能不多，但是在特定场景下还是有点用处的。dlv 的 source 既可以执行 dlv 命令脚本，也可以执行 starlark 脚本。godbgv2 把命令文件的回放放在启动参数 `--init` 里，供测试和批量执行使用，不单独提供会话内的 `source` 命令。
 
-> ps: 为什么移除了source对starlark脚本的支持？
+> ps：为什么 godbgv2 不实现 starlark 脚本？
 >
-> 1) 自动化调试可以通过编写了dlv commands的普通脚本来执行，这样也拥有了一定的自动化测试能力；
-> 2) 但是1）中方法没有starlark语言脚本灵活，starlark语言类似于python语言，starlark脚本中可以通过starlark binding代码直接调用debugger的内置调试操作。
-> 3) 在2）基础上配合starlark的可编程能力对调试命令的输入、输出的处理，可以玩出更多花样，有更多的可探索的自动化调试空间；
+> 1) 自动化调试可以通过编写普通的调试命令脚本来完成，这样已经具备了一定的自动化测试能力；
+> 2) 但是这种方法没有 starlark 语言灵活。starlark 类似 Python，脚本中可以通过 binding 直接调用调试器的内置调试操作；
+> 3) 在此基础上，配合 starlark 的可编程能力来处理调试命令的输入和输出，还能实现更多样的自动化。
 >
-> 我们会介绍Go语言程序中如何集成starlark，但是因为这个功能还不算是特别核心的调试能力，不过在demo tinydbg中，我们保留了两个分支：
->
-> - 分支tinydbg：移除了linux/amd64无关代码，移除了backend gdb、lldb、mozilla rr代码，移除了record&replay、reverse debugging代码，移除了dap代码，……，但是保留了starlark实现，并且在examples目录中提供了一个starlark自动化测试的demo `starlark_demo`。如果您对此感兴趣，可以执行相关的测试；
-> - 分支tinydbg_minimal：在tinydbg分支裁剪现状的基础上，更加激进地进行了裁剪、重构，使得它的功能实现更向本章要介绍的内容靠拢 …… 一切从简，也包括删了starlark脚本支持；
->
-> 您可以按需选择上述分支进行学习、测试，请知悉。
+> 本书会在 9.3.100 介绍在 Go 程序中如何集成 starlark。这个功能不算特别核心的调试能力，godbgv2 不实现 starlark，也不实现通用的 `source` 命令。读者如果要做到 dlv 那样，除了命令文件的回放，还需要补上 starlark 绑定和脚本执行，主要的工作量也在后者。
 
 #### 其他一些操作
 
-| 命令    | 别名     | 描述                                               | 是否实现 | dlv是否实现 |
-| ------- | -------- | -------------------------------------------------- | -------- | ----------- |
-| config  |          | Changes configuration parameters.                  | Y        | Y           |
-| dump    |          | Creates a core dump from the current process state | Y        | Y           |
-| edit    | ed       | Open where you are in$DELVE_EDITOR or $EDITOR    | Y        | Y           |
-| rebuild | -        | Rebuild the target executable and restarts it.     | Y        | Y           |
-| exit    | quit / q | Exit the debugger.                                 | Y        | Y           |
-| help    | h        | Prints the help message.                           | Y        | Y           |
+| godbg 命令 | 别名 | 描述 | 计划支持 | dlv是否支持 |
+| --- | --- | --- | --- | --- |
+| `godbg> config` | — | 修改配置参数，如控制字符串等输出的显示长度 | Y | Y |
+| `godbg> dump` | — | 根据当前进程状态生成 core dump | Y | Y |
+| `godbg> edit` | ed | 用 `$DELVE_EDITOR` 或 `$EDITOR` 打开所在位置 | N | Y |
+| `godbg> rebuild` | — | 重新编译目标可执行文件并再次启动 | Y | Y |
+| `godbg> exit` | quit、q | 退出调试会话，按启动方式执行清理（kill/detach） | Y | Y |
+| `godbg> help` | h | 按分组显示命令帮助 | Y | Y |
 
-这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出操作。这里的dump是我们要介绍的，它和core命令息息相关，一个生成、一个读取并调试。edit、rebuild有点亮点，解决了调试时发现问题后切换编辑器窗口编辑修改、再次调试的不便。exit、help就比较常规了。
+这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出等操作。`dump` 与前面启动调试时的 `godbg core` 一个负责写出 core 文件、一个负责读取并调试，正好组成一对；`config` 用来修改配置参数，例如控制字符串等输出的显示长度；`rebuild` 方便在修改源码后重新编译并再次启动目标，这在日常调试中很重要。`edit` 不计划支持，因为它只是按所在位置拉起 `$DELVE_EDITOR` 或 `$EDITOR`，属于工作流上的便利，本身不增加新的核心调试能力，dlv 支持这条命令。
 
-上述调试命令能力大致是一个现代go符号级调试器所要支持的功能全集，可以达到工程上的应用要求了。如果读者有使用过go-delve/delve，你会发现上面的功能基本上全是go-delve/delve的调试命令？没错，我这里就是罗列了go-delve/delve的调试命令，额外增加了一个受gdb启发的ptype打印类型详情的命令。
+要把这些命令做到 dlv 的程度，工作量主要在于：`config` 需要一套配置文件系统和各命令对配置项的接入，`dump` 需要整理内存映射和各线程寄存器并写出 ELF core，`rebuild` 需要在重新构建后同步符号、断点并重启调试会话。
 
-> 写这本书的初衷是为了解释如何开发一款符号级调试器，而非为了写一个新的调试器，考虑到调试功能完整度、相关知识的覆盖度、工程的复杂度、个人时间有限等诸多因素，我最终采用了一种非常“开源”的方式，借鉴并裁剪了go-delve/delve中的代码，保留核心功能，删减与linux/amd64无关架构扩展代码，将rr （record and play）、dap（debugger adapter protocol）迁移至额外的阅读章节（可能放在附录页、扩展阅读）中进行介绍。
->
-> 这样作者可以保证在2022年让这本书完成初稿，以尽快与读者以电子书形式见面（纸质的也会考虑）。
+上述调试命令能力大致是一个现代 Go 符号级调试器所要支持的功能全集，可以达到工程上的应用要求了。如果读者有使用过 go-delve/delve，会发现上面的功能基本上全是 go-delve/delve 的调试命令；这里额外增加了一个受 gdb 启发的 ptype 来打印类型详情。表格中的两列状态分别说明本书是否支持，以及 dlv 是否支持，读者可以据此了解两者在能力范围上的差异。
+
+> 写这本书的初衷是为了解释如何开发一款符号级调试器，而非为了写一个新的调试器。考虑到调试功能完整度、相关知识的覆盖度、工程的复杂度、个人时间有限等诸多因素，godbgv2 从零实现时仅支持 linux/amd64 下的核心功能，并提供 native backend；record & replay（rr）和 DAP 等内容放在扩展阅读里介绍。对照 dlv 的支持情况，读者可以清楚看到 godbgv2 支持哪些能力、哪些能力明确留作扩展。
 
 ### 还需要注意什么
 
-做一个产品需要注重用户体验，做一个调试器也一样，需要站在开发者角度考虑如何让开发者用的方便、调试的顺利。我们梳理了这么多需要支持的调试命令，正是关注产品体验的体现。
+做一个产品需要注重用户体验，做一个调试器也一样，需要站在开发者角度考虑如何让开发者用得方便、调试得顺利。我们梳理了这么多需要支持的调试命令，正是关注产品体验的体现。
 
 我们提供了很多的调试命令，功能上是够用的。但是一个基于命令行实现的调试器，调试命令越丰富反而可能更像是负担，因为实现命令输入并不是一件轻松的事情。
 
@@ -209,49 +206,47 @@
 
 - 简化命令行输入，尤其是需要连续多次输入的情况；
 - 方便查看命令帮助，相关的命令合理分组，编写精简有用的帮助信息；
-- 方便观测多个变量，如执行期间观察、命中断点时观察、或者执行到某个defer函数时观察；
-- 保证健壮性，调试期间调试器崩溃、导致进程崩溃、发现DWARF数据、Go AST不兼容等等，导致无法顺利完成调试，应尽早发现并抛出问题，避免浪费开发者宝贵的时间。
+- 方便观测多个变量，如执行期间观察、命中断点时观察、或者执行到某个 defer 函数时观察；
+- 保证健壮性，调试期间调试器崩溃、导致进程崩溃、发现 DWARF 数据、Go AST 不兼容等等，导致无法顺利完成调试，应尽早发现并抛出问题，避免浪费开发者宝贵的时间。
 
 #### 调试器的易用性
 
 ##### 调试命令众多，需要降低记忆、使用成本
 
-- 首先调试器有很多调试命令，如何记忆这些命令是有一定的学习成本的，而基于命令行的调试器会比基于GUI的调试器学习曲线更陡；
-- 基于命令行的调试器需考虑调试命令输入效率的问题，比如输入命令以及对应的参数。GUI调试器在源码某行处添加一个断点通常是很简单的事情，鼠标点一下即可，但基于命令行的调试器则需要用户显示提供一个源码位置，如"break main.go:15"，或者"break main.main"；
-- 调试器诸多调试命令，需要考虑自动补全命令、自动补全参数，如果支持别名，将会是一个不错的选项。调试器还需要记忆上次刚使用过的调试命令，以方便重复使用，例如频繁地逐语句执行命令序列 <next, next, next>，可以通过命令序列 <next, enter, enter> 代替，回车键默认使用上次的命令，这样对用户来说更方便；
-- 每一个命令、命令参数都应该有明确的help信息，用户可以通过 `help cmd`来方便地查看命令cmd是做什么的，包含哪些选项、各个选项是做什么的。
+- 首先调试器有很多调试命令，如何记忆这些命令是有一定的学习成本的，而基于命令行的调试器会比基于 GUI 的调试器学习曲线更陡；
+- 基于命令行的调试器需考虑调试命令输入效率的问题，比如输入命令以及对应的参数。GUI 调试器在源码某行处添加一个断点通常是很简单的事情，鼠标点一下即可，但基于命令行的调试器则需要用户显式提供一个源码位置，如 `break main.go:15`，或者 `break main.main`；
+- 调试器有诸多调试命令，需要考虑自动补全命令、自动补全参数，如果支持别名，将会是一个不错的选项。调试器还需要记忆上次刚使用过的调试命令，以方便重复使用，例如频繁地逐语句执行命令序列 `<next, next, next>`，可以通过 `<next, enter, enter>` 代替，回车键默认使用上次的命令，这样对用户来说更方便；
+- 每一个命令、命令参数都应该有明确的 help 信息，用户可以通过 `help cmd` 来方便地查看命令 cmd 是做什么的，包含哪些选项、各个选项是做什么的。
 
 ##### 命令行调试器，需要能同时显示多个观测值
 
-- 基于命令行的调试器，其UI基于终端的文本模式进行显示，而非图形模式，这意味着它不能像GUI界面一样非常灵活方便地展示多种信息，如同时显示源码、断点、变量、寄存器、调用栈信息等；
-- 但是调试器也需要提供类似的能力，这样用户执行一条调试命令（如next、step）后能观测到多个变量、寄存器的状态。且在这个过程中，用户应该是不需要手动操作的。且多个观测变量、寄存器值的刷新动作耗时要短，要和执行next、step的耗时趋近。
+- 基于命令行的调试器，其 UI 基于终端的文本模式进行显示，而非图形模式，这意味着它不能像 GUI 界面一样非常灵活方便地展示多种信息，如同时显示源码、断点、变量、寄存器、调用栈信息等；
+- 但是调试器也需要提供类似的能力，这样用户执行一条调试命令（如 next、step）后能观测到多个变量、寄存器的状态。且在这个过程中，用户应该是不需要手动操作的。且多个观测变量、寄存器值的刷新动作耗时要短，要和执行 next、step 的耗时趋近。
 
 #### 调试器的扩展性
 
 ##### 命令、选项的扩展要有良好简洁的支持
 
-- 调试器有多种启动方式，对应多个启动命令，如 `godbg exec <prog>`、`godbg debug <module>`、`godbg attach <pid>`、`godbg core <coredump>`，各自有不同的参数。此外调试器也有多种交互式的调试命令，如 `break <locspec>`、`break <locspec> cond <expression>`等，各自也有不同的参数。如何可扩展地管理这些命令及其选项是需要仔细考虑的；
-- 命令的选项，尽量遵循GNU/POSIX选项风格，这更符合大家的使用习惯，且选项在可以消除歧义的情况下尽量同时支持长选项、短选项，给开发输入时提供更多的便利；
+- 调试器有多种启动方式，对应多个启动命令，如 `godbg exec <prog>`、`godbg debug <module>`、`godbg attach <pid>`、`godbg core <coredump>`，各自有不同的参数。此外调试器也有多种交互式的调试命令，如 `break <locspec>`、`break <locspec> if <expression>` 等，各自也有不同的参数。如何可扩展地管理这些命令及其选项是需要仔细考虑的；
+- 命令的选项，尽量遵循 GNU/POSIX 选项风格，这更符合大家的使用习惯，且选项在可以消除歧义的情况下尽量同时支持长选项、短选项，给开发输入时提供更多的便利。
 
 ##### 调试器应满足个性化定义以满足不同调试习惯
 
-- 好的产品塑造用户习惯，但是更好的习惯应该只有用户自己知道，一个可配置化的调试器是比较合适的，如允许用户自定义命令的别名信息，等等；
+- 好的产品塑造用户习惯，但是更好的习惯应该只有用户自己知道，一个可配置化的调试器是比较合适的，如允许用户自定义命令的别名信息，等等。
 
 ##### 跨平台、支持不同调试后端、支持与IDE集成
 
-- 调试器本身，可能需要考虑未来的应用情况，其是否具备足够的适应性以在各种应用场景中使用，如能否在GoLand、VSCode等IDE中使用，或者可能的远程调试场景等。这些也对调试器本身的软件架构设计提出了要求；
-- 应该考虑将来扩展到darwin/windows以及powerpc、i386等不同的系统、平台上，在软件设计时应提供必要的抽象设计，将抽象、实现分离；
-- 调试器实现不是万能的，存在这样的场景我们需要借助其他调试器实现，来完成某种功能，原因可能是我们的实现不支持被调试程序所在的系统、平台，或者其他调试器实现方法更优，举个例子，Mozillar rr（record and replay），记录重放的实现比较复杂，gdb、lldb、dlv的逆向调试基本上都是在rr基础上构建的。这就要求调试器要实现前后端分离式架构，而且后端部分接口与实现要分离，满足可替换，如能轻松地从dlv切换成Mozillar rr；
+- 调试器本身，可能需要考虑未来的应用情况，其是否具备足够的适应性以在各种应用场景中使用，如能否在 GoLand、VSCode 等 IDE 中使用，或者可能的远程调试场景等。这些也对调试器本身的软件架构设计提出了要求；
+- 应该考虑将来扩展到 darwin、windows 以及 powerpc、i386 等不同的系统和平台，在软件设计时应提供必要的抽象设计，将抽象、实现分离；
+- 调试器实现不是万能的，存在这样的场景我们需要借助其他调试器实现，来完成某种功能，原因可能是我们的实现不支持被调试程序所在的系统、平台，或者其他调试器实现方法更优，举个例子，Mozilla rr（record and replay），记录重放的实现比较复杂，gdb、lldb、dlv 的逆向调试基本上都是在 rr 基础上构建的。这就要求调试器要实现前后端分离式架构，而且后端部分接口与实现要分离，满足可替换，如能轻松地从 dlv 切换成 Mozilla rr。
 
 #### 调试器的健壮性
 
-- 调试器本身是依赖于一些操作系统能力的支持的，如Linux ptrace系统调用的支持，该系统调用的使用是有些约束条件的，比如ptrace_attach之后的tracee后续接收到的ptrace requests必须来自同一个tracer。还有syscall.Wait系统调用时Linux平台的一些特殊情况…这类情况有不少，调试器应该考虑到这些情况做兼容处理；
-- go调试器也依赖go编译工具链生成的一些调试信息，不同的go版本编译出的产物数据类型表示上、信号处理方面会有差异，调试器实现时应该考虑到这些情况做必要的处理，尽可能做到健壮。比如可以限制当前支持的go工具链版本，如果编译产物对应的go版本不匹配就放弃调试；
+- 调试器本身是依赖于一些操作系统能力的支持的，如 Linux ptrace 系统调用的支持，该系统调用的使用是有些约束条件的，比如 ptrace_attach 之后的 tracee 后续接收到的 ptrace requests 必须来自同一个 tracer。还有 syscall.Wait 系统调用时 Linux 平台的一些特殊情况……这类情况有不少，调试器应该考虑到这些情况做兼容处理；
+- Go 调试器也依赖 Go 编译工具链生成的一些调试信息，不同的 Go 版本编译出的产物数据类型表示上、信号处理方面会有差异，调试器实现时应该考虑到这些情况做必要的处理，尽可能做到健壮。比如可以限制当前支持的 Go 工具链版本，如果编译产物对应的 Go 版本不匹配就放弃调试。
 
 非功能性需求很多，我们从易用性，到命令管理的可维护性，到选型的规范性，到如何扩展到不同的操作系统、硬件平台、调试器后端实现，自身的健壮性等方面进行了描述。除了调试功能本身，这也是影响一个调试器能否被大家接受的很重要的因素。
 
 ### 本节小结
 
-本节实际上是对接下来的go符号级调试器demo tinydbg的功能型需求、非功能性需求进行了详细的一个分析，这个就是我们的一个目标了。OK，接下来我们进入这些调试命令的设计实现部分，Let's Go !!!
-
-ps: 本节中仍然接着指令级调试章节内容，将调试器命名为godbg，为了方便读者对指令级调试器demo、符号级调试器demo进行独立测试，我们后续的指令级调试器go module修改为tinydbg（而tinydbg裁剪自go-delve/delve）。这样读者可以方便地安装这两个调试器进行测试。
+本节实际上是对接下来的 Go 符号级调试器 godbgv2 的功能型需求、非功能性需求进行了一个详细的分析，这些就是后续要逐个实现的目标。OK，接下来我们进入这些调试命令的设计实现部分，Let's Go！
