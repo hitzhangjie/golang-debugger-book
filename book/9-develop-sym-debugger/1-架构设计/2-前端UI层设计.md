@@ -5,261 +5,223 @@
 - UI层为用户提供调试相关的界面交互逻辑；
 - Service层完成与调试器后端实现的通信，完成对被调试进程的各种控制；
 
-Service层的设计统一在《Service层设计》一节描述，本节只讨论UI层。本节及后面各节的配套实现是 godbgv2（更早的章节稿曾以 tinydbg 为例，两者只是命名与代码基线不同，架构分层一致），命令行程序名是 `godbg`。
+Service层的设计统一在《Service层设计》一节描述，本节只讨论UI层。本节及后面各节的配套实现是 godbgv2。
+
+### UI层要解决的问题
+
+UI 层要回答的问题，可以归纳为以下几个方面：
+
+1. 调试入口：用户怎样启动一次调试——附加到正在运行的进程、启动指定的可执行文件，还是连接远程调试服务；
+2. 命令集合：进入调试会话后要支持哪些调试命令，这些命令如何分组，怎样提供帮助信息和别名；
+3. 命令管理：启动调试的命令和会话中的调试命令如何组织，用户输入如何解析并分发到对应的处理逻辑；
+4. 用户交互：怎样读取用户输入，怎样支持历史记录与自动补全，怎样把调试结果和日志呈现给用户；
+5. 输入输出归属：被调试进程和调试器都要使用 stdin/stdout/stderr 时，怎样避免两者的输入输出互相干扰；
+6. 界面形态：本书的配套实现采用哪种界面，图形化界面与命令行界面各自的价值与取舍是什么。
+
+可以看出，UI 层只关心“用户怎样表达调试意图、调试结果怎样展示”，具体的执行控制、符号解析都交给后端完成，前后端之间通过 Service 层通信。下面按界面形态、命令能力和交互设计几块展开。
 
 ### 图形化调试界面
 
-图形化调试界面大致有三类做法：
+对于图形化的调试界面，包括：
 
-- 把终端从文本模式切到图形模式，用 ncurses 一类库做可视化调试界面；
-- 用图形库自行绘制界面，如 gdlv 基于 nuklear 实现；
-- 在 IDE 里实现调试插件，如 VSCode 的调试插件用 JS/TS 绘制界面。
+- 将终端从文本模式调整为图形模式，以可视化的方式进行调试，这类支持库包括 ncurses 等；
+- 使用图形库设计实现的图形化调试界面，如 gdlv 基于 nuklear 图形库实现；
+- 在 IDE 中实现调试插件，如 VSCode 中自带的或者第三方的调试插件，使用 JS 或者 TS 实现调试界面；
 
-图形化界面的长处是一次能展示更多内容（源码、断点、变量、调用栈、goroutine 列表可以同屏），但UI层的设计也更细碎。它不在本书的详细讨论范围内，这里只作为可扩展方向罗列。
+图形化调试界面的内容不在我们的详细讨论范围内，我们只是罗列下，这是一个可以扩展的方向。
+
+图形化界面调试，相比于终端中文本模式的命令行界面调试，有着非常大的优势，它可以一次性展示更多内容。命令行调试界面要支持的操作，图形化界面下肯定要都应该支持，但是图形化界面可以同时展示的东西更多，理论上UI层的设计上也会需要更细腻。
 
 ### 命令行调试界面
 
-godbgv2 的最终形态是终端文本模式下的命令行调试器：读入用户输入的调试命令，转换成对应的调试动作，再把结果以文本形式打出来。主流调试器 gdb、lldb、dlv 都工作在这种模式下。
+我们本章要实现的Go调试器，最终形态是一个在终端文本模式下的命令行调试器，以文本模式的形式与用户交互，获取用户输入的调试命令，转换成对应的调试动作执行，并将结果以文本模式的形式显示出来。
 
-命令行的优劣势都摆在明面上：
+> 终端可以工作在文本模式，或者图形模式下，我们这里采用文本模式。其实主流的命令行调试器gdb、lldb、dlv等都是工作在终端文本模式下。
 
-- **优势**：跨平台表现一致，不依赖图形库；资源占用少；远程调试友好（SSH、容器里直接用）；容易脚本化。
-- **劣势**：一次只能展示有限信息，视图要来回切；命令和参数靠记忆；输入比点按钮慢；复杂数据结构和调用关系不直观。
+命令行调试相比图形化调试有其独特的优缺点：
 
-对一本讲原理的书来说，这些劣势可以接受：文本界面的每行输出都能对应到后端返回的一份数据，"前端只是数据的呈现层"这件事反而更容易讲清楚。
+**优势：**
 
-会话形态很朴素：`godbg exec/attach/debug` 启动调试后进入 `DebugSession`，提示符是 `godbg> `（`cmd/debug/shell.go` 的 `prefix` 常量），一行输入对应一次命令执行。`DebugSession` 持有会话命令树根 `root *cobra.Command`、行编辑器 `liner *liner.State`、上一条命令 `last`、待回放脚本 `initFile` 等状态，`Start()` 里跑读行循环。
+1. 跨平台一致性：文本模式调试界面在不同操作系统上表现一致，不需要为不同平台开发特定的图形界面
+2. 资源占用少：不需要加载图形库，对系统资源要求更低
+3. 远程调试友好：在远程服务器或容器环境中，文本模式更容易通过SSH等远程连接使用
+4. 可脚本化：命令行操作更容易被脚本化，便于自动化调试流程
+5. 学习曲线统一：一旦掌握命令行调试，可以快速适应不同的命令行调试工具
+
+**劣势：**
+
+1. 信息展示受限：一次只能展示有限的信息，需要频繁切换视图
+2. 命令记忆负担：需要开发者熟记各种调试命令及其参数
+3. 操作效率：输入命令通常比点击图形界面按钮更耗时
+4. 可视化效果差：难以直观地展示复杂的数据结构或调用关系
+5. 新手友好度低：对初学者来说，命令行界面可能显得不够直观和友好
 
 ### 调试命令支持
 
-要支持的调试命令分两类，管理方式不同：
+go符号级调试器的功能性需求，大家联想下常见调试器的使用经历，这个是比较直观的。UI 层设计上，启动调试有多种操作，进入调试会话后还有各类调试命令。
 
-- **进程级命令**：怎么发起调试。顶层只有 6 个：`exec`、`attach`、`debug`、`core`、`connect`、`version`，各自在自己的文件里 `rootCmd.AddCommand(...)`。注意 `--headless`/`--listen` 是根命令上的 persistent flag（如 `godbg debug --headless --listen 127.0.0.1:0`），不是独立子命令；也没有 `test`、`dap`、`tracepoint` 这样的顶层命令。
-- **会话级命令**：进入会话后怎么读写、控制被调试进程。一个命令一个文件，统一挂到 `debugRootCmd`；命令形态是 `Use`（含参数用法）、`Short`、`Aliases`、`Annotations`（分组）、`RunE`（实现）五件套。
+#### 启动调试支持多种调试对象类型
 
-会话命令的数量和实现状态不在本节展开：**命令全集、每条命令的实现状态、每条命令的讲解章节，统一以《核心调试命令》（9.2.00）为准**，本节再抄一份只会产生第二个真相源。只需要知道命令集合里既有可用命令（`break`、`continue`、`step`、`backtrace`、`list`、`print` 等），也有先占位、只打印 `TODO(chX.Y.Z)` 的桩（`next`、`frame`、`finish`、`ptypes`、`display`），`ptype` 这类"想要但还没排期"的能力同样在 9.2.00 里标注。
+| 命令          | 描述                          |
+| ------------- | ----------------------------- |
+| godbg attach  | 调试一个正在运行中的process   |
+| godbg exec    | 启动并调试指定的go executable |
+| godbg debug   | 调试当前go main module        |
+| godbg core    | 启动并调试指定的coredump      |
+| godbg connect | 连接远程调试服务端            |
+| godbg version | 打印版本信息                  |
 
-本节关心的是这些命令**怎么被组织起来**、用户**怎么把它们敲进去**。
+`exec`、`attach`、`debug` 支持 `--headless` 选项，以调试服务端的方式运行，再由 `godbg connect` 连接后进入调试会话。
+
+#### 调试会话支持多种调试命令
+
+进入调试会话后，准备支持下面几类调试命令。每个分类下只列出几个代表性命令，完整命令清单见《核心调试命令》（9.2.00）。
+
+**1 运行程序**
+
+| 命令     | 别名 | 描述                   |
+| -------- | ---- | ---------------------- |
+| continue | c    | 运行到下一个断点处     |
+| next     | n    | 单步执行，跳过函数调用 |
+| step     | s    | 执行一条指令           |
+| stepout  | so   | 执行到当前函数返回     |
+| ...      |      |                        |
+
+**2 操作断点**
+
+| 命令        | 别名 | 描述                   |
+| ----------- | ---- | ---------------------- |
+| break       | b    | 添加断点               |
+| breakpoints | bp   | 列出全部断点           |
+| clear       |      | 移除指定编号的断点     |
+| condition   | cond | 设置或清除断点激活条件 |
+| ...         |      |                        |
+
+**3 查看程序变量和内存**
+
+| 命令  | 别名 | 描述           |
+| ----- | ---- | -------------- |
+| print | p    | 求值并打印变量 |
+| pmem  |      | 查看内存数据   |
+| pregs |      | 查看寄存器数据 |
+| set   |      | 修改变量值     |
+| ...   |      |                |
+
+**4 列出并切换线程和 goroutine**
+
+| 命令       | 别名 | 描述                     |
+| ---------- | ---- | ------------------------ |
+| goroutine  | gr   | 显示或切换 goroutine     |
+| goroutines | grs  | 列出全部 goroutine       |
+| thread     | tr   | 切换调试上下文到指定线程 |
+| threads    |      | 列出全部线程             |
+| ...        |      |                          |
+
+**5 查看调用栈并选择栈帧**
+
+| 命令      | 别名 | 描述                 |
+| --------- | ---- | -------------------- |
+| backtrace | bt   | 打印当前线程的调用栈 |
+| frame     |      | 切换当前栈帧         |
+| ...       |      |                      |
+
+**6 其他命令**
+
+| 命令   | 别名   | 描述               |
+| ------ | ------ | ------------------ |
+| list   | ls / l | 显示位置附近的源码 |
+| disass | dis    | 反汇编机器指令     |
+| help   | h      | 打印帮助信息       |
+| exit   |        | 结束调试会话       |
+| ...    |        |                    |
 
 ### 调试命令管理
 
-命令管理的难点不在"注册命令"，而在于：命令多、要分组展示、要支持别名、要在同一次会话里反复执行而不互相污染状态，还要让命令实现不依赖后端的具体类型。godbgv2 的做法是"继续用 cobra，再加一层很薄的约定"。
+需要支持的调试功能众多，我们前面做需求分析时对需要支持的调试命令进行了整理，并将它们按照调试动作的类型进行了分组。
 
-#### 会话命令的注册：init() + AddCommand
+这些要支持的调试命令，根据使用的阶段可以分成两类。一类属于如何发起调试，一类属于在调试会话中如何读写、控制被调试进程状态。这样的话，我们在进行命令管理的时候就要注意区分为两组不同的命令。
 
-顶层命令树由 `cmd/root.go` 的 `rootCmd` 维护；会话命令树的根是 `debugRootCmd`（`cmd/debug/shell.go`，只声明 `Use: "help [command]"` 与 `Short: descShort`），它自己不干活，只负责挂命令。
-
-33 个会话命令各自一个文件，都在 `init()` 里挂到 `debugRootCmd`。以 `break` 为例（`RunE` 的实现省略）：
+在进行指令级调试器设计实现时，我们采用 cobra 命令行框架来组织命令。启动调试的命令、调试会话中的调试命令，这些命令我们都是用 cobra 来管理的，只不过分了两级来管理，这种设计方式更优雅简单。
 
 ```go
-// cmd/debug/break.go
-var breakCmd = &cobra.Command{
-	Use:     "break [--name|-n name] <locspec> [if <condition>]",
-	Short:   "添加断点",
-	Aliases: []string{"b", "breakpoint"},
-	Annotations: map[string]string{
-		cmdGroupAnnotation: cmdGroupBreakpoints,
-	},
-	RunE: func(cmd *cobra.Command, args []string) error { /* ... */ },
-}
-
-func init() {
-	debugRootCmd.AddCommand(breakCmd)
-
-	breakCmd.Flags().StringP("name", "n", "", "断点名称")
-}
+rootCmd.AddCommand(execCmd)
+rootCmd.AddCommand(attachCmd)
 ```
 
-每行输入由 `DebugSession.execute` 交给 cobra：`s.root.SetArgs(strings.Split(line, " "))` 之后调 `ExecuteC()`，由 cobra 完成"命令名或别名 → 子命令"的匹配、flag 解析，再分派到 `RunE`。也就是说，**别名匹配、flag 解析、子命令树、help 骨架全部由 cobra 提供**，会话层没有另写一套分发逻辑。
-
-#### 命令注册表：def.go 的现状
-
-`ch9.1.2` 引入了 `cmd/debug/def.go`，想把"命令声明"从 33 个文件里抽出来集中管理：
+当调试器正常attach到被调试进程后，我们会紧接着启动一个调试会话DebugSession，其实这个DebugSession内部能运行的所有调试命令，也是由cobra命令行框架管理的，每个调试会话内部都有一个 `root *cobra.Command`，我们在这个root上注册了一系列调试命令。
 
 ```go
-// cmd/debug/def.go
-type commandDef struct {
-	use     string
-	aliases []string
-	short   string
-	group   string
-	runE    func(cmd *cobra.Command, args []string) error
-}
-
-var commandDefs = []commandDef{}
-
-func Register(def commandDef) {
-	commandDefs = append(commandDefs, def)
-}
+debugRootCmd.AddCommand(breakCmd)
+debugRootCmd.AddCommand(clearCmd)
+...
+debugRootCmd.AddCommand(nextCmd)
 ```
 
-`installCommands(root *cobra.Command)` 把 `commandDefs` 按"分组 + 命令名"排序后逐个 `AddCommand`，`NewDebugSession` 里调用它。
+#### 命令分组
 
-**这里的状态必须说清楚**：`commandDefs` 目前是**空切片**，`installCommands` 实际什么也不挂载，33 个命令仍然走 `init()` + `AddCommand`；`def.go` 顶部那张"命令 ↔ 实现章节"的对照表（`exec/attach` 6.1–6.2、`break` 6.6/9.2.22、……、`call` 9.2.42）也只是注释。准确的说法是"注册表骨架已搭好，迁移还没做完"——`shell.go` 的注释写的是「ch9.2 起各命令逐步从 `init()` 迁移到 `Register` 注册表」。
+调试会话中的命令数量较多，为了方便查看帮助信息，这些命令按功能进行了分组。用户输入 `help` 时，命令会按照所属分组汇总显示：
 
-所以不要把 godbgv2 描述成"用自研命令管理逻辑替代了 cobra"。它一直在用 cobra 管会话命令，`def.go` 只是加了一层声明式外壳，而且尚未启用。
+- **[breaks]**：断点相关，如 `break`、`breakpoints`、`clear`、`...`
+- **[source]**：源码相关，如 `list`、`disass`、`...`
+- **[execute]**：执行控制相关，如 `continue`、`step`、`next`、`...`
+- **[info]**：信息查看相关，如 `backtrace`、`print`、`pmem`、`...`
+- **[other]**：其余命令，如 `exit`、`help`、`...`
 
-那为什么不再往前走一步、彻底自研一套命令分发？设计时评估过三个动机，结论是代价大于收益：可配置别名并不是需求（cobra 的 `Aliases` 编译期固定就够了）；处理函数需要的额外上下文不必靠函数参数传递（后端入口提成包级 `Client` 即可）；嵌入 starlark、允许运行时注册新命令确实要求对子命令管理细节 100% 可控，但这超出了本书范围（9.3.100 只讨论思路）。
-
-最终选择：命令树交给 cobra，只在"分组展示"和"flag 复位"两处补自己的逻辑。
-
-#### 命令分组：annotation + helpMessageByGroups
-
-cobra 不提供命令分组。godbgv2 用一个 annotation key 存分组，再由自定义 help 函数按分组渲染。分组常量在 `cmd/debug/shell.go`，帮助信息里的组标题就是去掉数字前缀后的名字（组内只列举例，完整命令清单见 9.2.00）：
-
-| annotation 值 | help 里的组 | 组内命令举例 |
-| --- | --- | --- |
-| `1-breaks` | `[breaks]` | `break`、`breakpoints`、`clear`、`condition`、`toggle`、`trace`、`watch` |
-| `2-source` | `[source]` | `list`、`disass` |
-| `3-execute` | `[execute]` | `continue`、`step`、`stepout`、`next`、`call`、`finish` |
-| `4-info` | `[info]` | `backtrace`、`print`、`pregs`、`pmem`、`thread`、`goroutine`、`funcs`、`set` |
-| `5-other` | `[other]` | `exit`、`display`，以及 cobra 内置命令 |
-
-分组名前的数字只用于排序：`helpMessageByGroups` 按分组名排序后，用 `strings.Split(groupName, cmdGroupDelimiter)[1]` 把 `1-breaks` 切成 `breaks` 当标题。没有写 annotation 的命令（cobra 内置的 `help` 等）按 `cmdGroupCobra`（值为 `"other"`）归组，最后并入 `[other]`。
-
-渲染细节在 `helpMessageByGroups`：先按最长的"命令名, 别名"串算出列宽，再逐组输出 `[组名]` 与组内命令（组内按字符串排序）。命令名与别名并列展示，写法与 flag 的 `-h, --help` 一致，如 `breakpoints, bp, bs`、`list, ls, l`。`NewDebugSession` 通过 `debugRootCmd.SetHelpFunc(...)` 把 `Short`、`Use`、`FlagUsages()` 和这段分组列表拼成最终 help 输出；`cmd/debug/shell_test.go` 的 `TestHelpMessageByGroups` 断言了 `[breaks]`、`[source]`、`break, b`、`list, ls, l` 这些片段。
-
-#### flag 复位：resetFlags
-
-REPL 里所有命令共用同一棵命令树，pflag 在多次 `Parse` 之间**不会**把 flag 恢复默认值：上一行敲了 `disass -n 3`，下一行只敲 `disass`，`-n` 还是 3。这不是 cobra 的 bug，而是把一个"只解析一次"的框架用在了"反复解析"的场景里。
-
-```go
-func (s *DebugSession) execute(line string) error {
-	s.root.SetArgs(strings.Split(line, " "))
-	cmd, err := s.root.ExecuteC()
-	if cmd != nil {
-		resetFlags(cmd)
-	}
-	return err
-}
-
-func resetFlags(cmd *cobra.Command) {
-	cmd.Flags().VisitAll(func(f *pflag.Flag) {
-		if !f.Changed {
-			return
-		}
-		_ = f.Value.Set(f.DefValue)
-		f.Changed = false
-	})
-}
-```
-
-`execute` 在每次执行后统一复位：只处理 `Changed` 为真的 flag，顺手把 `Changed` 置回 false，下次判断依然有效。`ExecuteC` 内部的 `ParseFlags` 已经把继承的 persistent flag 合并进 `cmd.Flags()`，所以 `VisitAll` 能同时覆盖命令自己的 flag 和从父命令继承下来的 flag（包括根命令上的 `--init`、`--log` 等）。`TestExecuteResetsFlags` 用 `demo -n 3` 后接裸 `demo`，断言两次取到的值是 `3, 10`。
-
-交互模式和 `--init` 批量回放都走 `execute`，两条路径的 flag 语义因此一致。
-
-#### 后端注入：Client api.Client
-
-会话命令里看不到任何后端类型，只有 `Client.XXX(...)` 这样的调用。`Client` 是 `cmd/debug/shell.go` 的包级变量（`var Client api.Client`），`cmd/session.go` 在进入会话前装配 `debug.Client = Client`。
-
-`main.go` 把具体实现塞进 `cmd.Client`，`cmd/debug` 只认 `pkg/service/api` 的接口。这是 `docs/ARCH-RULES.md` 的铁律 4：`cmd/` 只允许 import `pkg/service/api`、`pkg/log` 等白名单包，禁止 import `pkg/target`、`pkg/proc`、`pkg/dwarf`、`pkg/service/debugger`、`pkg/service/rpc2`。
-
-好处很直接：等 9.2.16 把调试器切到 headless RPC 时，`cmd/` 下的命令实现一行都不用改，只换 `Client` 指向的实现。也正因为如此，"处理函数需要额外上下文"这个动机不需要靠自定义命令框架来解决。
+输入 `help <cmd>` 时，会显示该命令的详细帮助信息。
 
 ### 用户交互设计
 
-与用户交互只有三件事：怎么读输入、怎么展示输出、非交互时怎么办。
+这里与用户的交互，主要涉及到用户的输入、调试器的输出两部分。
 
 #### 用户输入
 
-读行循环在 `DebugSession.Start` 里，去掉 `Prompt` 的错误处理后核心就这几行：
+当执行attach或exec启动调试之后，会启动一个调试会话，其实就是一个可以输入调试命令、展示调试结果的命令行窗口：
 
-```go
-txt = strings.TrimSpace(txt)
-if len(txt) != 0 {
-	s.last = txt
-	s.liner.AppendHistory(txt)
-} else {
-	txt = s.last
-}
-_ = s.execute(txt)
-```
+- 用户可以在stdin输入调试命令及其参数，然后等待调试器执行对应的调试动作（如读写内存），然后等待调试器结果，结果会输出到stdout；
+- 用户可以输入 `help`命令查看当前调试器支持哪些调试命令，这些命令将按照所属的分组进行汇总显示，如断点相关、运行暂停相关、数据读写相关、goroutine相关、stack等分组；
+- 用户也可以输入 `help subcmd`来显示某个特定命令的详细帮助信息，此时会显示subcmd的各个参数的帮助信息；
+- 用户可以输入调试命令的别名，而非完整的命令名，以简化命令输入；
+- 用户可以直接键入回车键Enter，来重复执行上一次输入的调试命令，这在执行next、step时将非常有用；
+- 为了方便用户输入过去输入过的调试命令，我们还可以记录用户输入过的命令，并允许用户通过方向键up/down来选择过去输入过的命令，并且还可以允许自动补全，以简化命令输入；
+- 当用户向结束调试时，可以通过ctrl+c或者exit、quit等命令结束调试；
 
-（`Prompt` 返回错误时直接 `panic(err)`，所以会话的正常出口是 `exit`，不是关掉 stdin。）
+用户的输入动作都是非常简单的在stdin上的行输入，在调试会话启动后，我们就可以启动一个for-loop来不停地读取stdin上的行输入，当读取到一个完整的行之后，我们就将输入信息进行解析，解析成命令、及参数，这里的命令也可能是别名。然后查找所有的命令中哪个命令的别名与用户输入相同，一旦找到该命令，则执行命令关联的处理函数，完成调试动作。
 
-由此得到几个用户可见的行为：
-
-- **空行重复上一条**：输入非空时记入 `last`，为空时用 `last` 顶上，连按回车就会反复执行上一条命令，`step`、`continue` 之后最实用；
-- **方向键历史**：`liner.AppendHistory` 把每行记入 `liner.State` 的内存历史，单次会话内可以用上下方向键翻；
-- **`help` 与 `help <cmd>`**：`help` 输出分组列表；`help break` 输出该命令的 `Short`、`Use` 与 `FlagUsages()`；
-- **`exit` 结束会话**：`exit` 命令调用 `CurrentSession.Stop()`，`Start` 的循环检测到 `done` 关闭后返回，`AtExit` 注册的 `Cleanup` 会还原断点，并按调试发起方式 kill 或 detach 被调试进程。
-
-别名（`b`、`bp`、`c` 等）由 cobra 的 `Aliases` 匹配，`execute` 不需要额外处理，代价是别名编译期固定、运行时不可配置。
-
-进程级信号在 `main.go` 的 `processSignals` 里兜底：收到 `SIGTERM`/`SIGINT`/`SIGQUIT` 时先 `debug.Cleanup()` 再 `os.Exit(1)`（`os.Exit` 不会触发 `AtExit`，必须显式清理）。会话层本身没有针对 Ctrl+C 的分支。
-
-#### 补全范围
-
-`completer` 只有十几行，直接决定了补全的能力边界：
-
-```go
-func completer(line string) []string {
-	cmds := []string{}
-	for _, c := range debugRootCmd.Commands() {
-		if strings.HasPrefix(c.Use, line) {
-			cmds = append(cmds, strings.Split(c.Use, " ")[0])
-		}
-		for _, alias := range c.Aliases {
-			if strings.HasPrefix(alias, line) {
-				cmds = append(cmds, alias)
-			}
-		}
-	}
-	return cmds
-}
-```
-
-它做的是"命令名与别名的前缀匹配"：行首输入 `br` 再按 Tab（`SetTabCompletionStyle(liner.TabPrints)`）能列出 `break`、`breakpoints`；但输入 `break ma` 不会有任何补全——liner 传进来的是整行，而 `c.Use` 不会以 `break ma` 开头。**函数名、变量名、locspec 这类参数级补全没有实现**，参数只能自己敲全。
+关于这里的输入逻辑，接下来将使用[peterh/liner](https://github.com/peterh/liner)这个第三方库来方便地管理用户输入、执行输入处理、记录历史输入、输入自动补全等功能。
 
 #### 调试器输出
 
-- **命令结果**：各命令在 `RunE` 里直接 `fmt.Printf`/`fmt.Println` 到 stdout，需要对齐的表格（如 `pmem`）自己用 `text/tabwriter`。前端没有统一的输出层。
-- **日志**：后端包一律不打印（架构铁律 1），调试信息经 `pkg/log` 输出，默认级别 `LevelError`、默认写 stderr；`--log` 打开 debug 级别，`--log-output <file>` 重定向到文件（`cmd/root.go` 的 `PersistentPreRun` 里装配）。
+调试器的输出信息，包括执行日志，以及调试命令的结果。这两类信息，我们的调试器实现中都是将其输出到stdout，以简化实现复杂度。
 
-这里要澄清一个容易写错的地方：godbgv2 **没有**"UI 输出统一走 `pkg/terminal`"的实现。`pkg/terminal` 目前只有 `print.go` 里的 23 行（`TabWriter`、`Printf`、`Errorf`），全仓没有任何 Go 包 import 它，`pmem.go` 这类命令是直接调 `tabwriter.NewWriter` 的。它是为后续输出能力预留的一层，`doc.go` 里写的"分页、语法高亮、会话转录"是目标而不是现状（分别规划在 9.3.102、9.3.103、9.3.109）。
+- 本地调试时，调试器前端、后端的日志都是输出到stdout的，调试结果首先是由backend发送给frontend，frontend做些数据转换之后就输出到stdout显示出来。所以本地调试时，日志、调试结果都可以在stdout中查看到；
+- 远程调试时（或者是同一个机器也是起了前端、后端两个进程时），调试器前端、后端的日志各自输出也均输出到stdout，如果是在两个不同的终端中运行，那么日志输出到对应的终端中。对于调试结果则由backend发送给frontend，最终由frontend显示在其对应的终端中。
+- 对于frontend、backend对应的日志如果不关心，可以通过日志级别将其关闭，或者通过选项--log指定个日志文件让其将日志信息输出到指定日志文件中。
 
-#### 交互能力边界
+  > ps：支持--log选项，这么设计并不一定最终这么实现，我们为了赶进度，做了些简化，只允许调试日志、结果输出到stdout，但是会给予一定的日志级别控制。
+  >
+- 个别输出信息可能需要颜色高亮，如执行 `l main.go:10`这样来查看源代码时，我们希望能根据源代码中不同的关键字、语句、注释、字符串、当前执行到的源码行等能像IDE中那样有个不同颜色的高亮显示，这样对于用户而言无意是更加友好的。这就意味着我们需要对源代码进行必要的AST分析统计出有哪些词素需要高亮显示。
 
-把上面几段合起来，godbgv2 的交互能力大致如下：
+#### 输入输出重定向
 
-| 能力 | 现状 | 说明 |
-| --- | --- | --- |
-| 命令名、别名 Tab 补全 | ✅ | `completer`，前缀匹配，仅行首有效 |
-| 单会话命令历史（上下方向键） | ✅ | liner 内存历史 |
-| 回车重复上一条 | ✅ | `last` 字段 |
-| `help` 按分组展示 / `help <cmd>` | ✅ | annotation + `helpMessageByGroups` |
-| 参数级补全（函数名、变量名、locspec） | ❌ | 补全器只认命令名 |
-| 跨会话历史持久化 | ❌ | 无 history 文件、无偏好配置（9.3.107） |
-| 分页 / 语法高亮 / transcript | ❌ | `pkg/terminal` 未接线；规划 9.3.102/103/109 |
-| 目标进程 IO 重定向 | ❌ | 规划 9.3.106 |
-| `--allow-non-terminal-interactive` | ❌ | 无此选项，非交互走 `--init` |
-| 运行时自定义别名 / starlark 命令 | ❌ | 别名编译期固定；扩展思路见 9.3.100 |
+对于被调试进程而言，它可能需要从stdin读取输入，向stdout、stderr输出信息，但是调试器进程本身也存在类似的需要。
 
-#### 非交互模式：--init 回放
+这样就产生了读写冲突，问题来了：
 
-`--init <file>` 是根命令上的 persistent flag（`cmd/root.go`），`startDebugSession` 读到后调用 `SetInitFile`，`Start` 于是不建 liner，直接 `replay(file)` 逐行回放再返回。典型用法是 `godbg exec ./main --init /path/to/script.txt`（被调试程序自己的参数要写在 `--` 之后，否则会被当成 godbg 的选项）。
+- 当用户在stdin输入时，究竟是将输入内容给调试器呢，还是给被调试进程呢？
+- 当在stdout、stderr有输出时，输出信息时来自调试器呢，还是来自被调试进程呢？
 
-`replay` 的规则不多，但够用：
+为了解决这个问题，我们需要为被调试进程提供输入、输出重定向的能力，比如 `godbg exec ./main -r stdin:/path-to/fin -r stdout:/path-to/fout -r stderr:/path-to/ferr` 。
 
-- 行首 `#` 是注释；
-- 行首 `!`、`=` 以及 `@spawn`/`@delay`/`@set` 这类宿主指令由冒烟测试脚本 `scripts/smoke.sh` 处理，会话回放时跳过；
-- `@capture <var> <re>` 由回放器自己处理：从上一行命令的输出里用正则取第一个捕获组存进 `$<var>`，后续行执行前做 `$<var>` 替换——线程 id 这种只存在于本次会话输出里的值，靠它在上下两条命令之间传递；
-- 回放到 `exit` 会提前结束。
+调试期间，当希望观察被调试进程要读取什么数据、是否在等待数据输入、是否读取成功时，就可以通过 `tail -f /path-to/fout /path-to/ferr` 来观察，通过 `echo data >> /path-to/fin` 来输入。
 
-`--init` 是已有的脚本化能力：`testdata/script/` 下的 smoke 脚本就靠它跑端到端测试。批量模式不创建 liner 还有一个实际原因——`liner.Close` 会对 stdin 做 `tcsetattr`，在 `timeout` 启动的后台进程组里会触发 `SIGTTOU` 把整个测试挂死，`shell.go` 里有大段注释记录了这个坑。但它不是通用 `source` 命令：会话里没有 `source`，也不能在会话中途再加载脚本文件。
+#### 脚本化交互与会话复用
 
-#### 为什么要关心输入输出重定向
+调试会话启动之后，用户最直接的交互方式，是在前端界面中显式输入调试命令，再等待调试器执行对应动作并展示结果。除此之外，实际排查问题时往往还需要一些更友好的交互方式。比如，希望把当前调试会话保存下来，之后再从这里还原并继续调试；或者把一次完整的调试过程沉淀下来，分享给其他人一起协助定位问题。这些都属于交互层面的能力，用来补足单纯靠手工逐条输入命令的不足。
 
-被调试进程可能要从 stdin 读输入、往 stdout/stderr 写输出，调试器自己也要用这三个流，于是就抢同一组文件描述符：用户在键盘上敲的这一行，是给调试器还是给被调试进程？屏幕上出现的一行，是调试器打的还是 tracee 打的？
+前面介绍命令行调试界面时提到过，命令行操作更容易被脚本化，便于自动化调试流程。delve 允许用户编写 Starlark 脚本来完成这类操作：在调试会话内执行 `source /path-to/your.star`，即可自动跑完脚本中编排好的调试步骤。Starlark 脚本里可以调用 delve 预先支持好的一些函数，例如 `dlv_command("会话中的调试命令")` 用来执行调试命令；这些调用最终仍会转换成前后端之间的 API 调用，落到调试器后端去执行。
 
-dlv 用 `-r stdin:/path -r stdout:/path` 这类选项把它们拆开，godbgv2 目前**没有实现**（规划在 9.3.106）。从设计上看，这个能力属于"启动调试"一侧而不是会话一侧——重定向必须在进程启动时就定好，所以它最终会落在 `exec`/`debug` 的启动选项上，而不是会话命令。
+把调试会话保存、还原，以及用脚本把完整调试过程复现出来，是对显式命令输入的有益补充，也是命令行调试器在交互层可以继续扩展的方向。本章配套实现 godbgv2 以核心调试能力为主，这类脚本化交互适合作为扩展方向来理解。
 
 ### 本节小结
 
-本节只讲前端 UI 层的两件事：命令怎么管、交互怎么做。
-
-- **命令管理**：顶层命令与会话命令都用 cobra，会话命令由 `init()` 挂到 `debugRootCmd`；`def.go` 的 `commandDef`/`Register`/`installCommands` 是计划中的注册表骨架，`commandDefs` 目前为空，尚未启用；分组靠 `Annotations` + `helpMessageByGroups`；`resetFlags` 解决 REPL 复用命令树导致的 flag 残留；命令实现只依赖包级 `Client api.Client`，不 import 后端包。
-- **用户交互**：liner 提供行编辑、单会话历史、命令名与别名补全，空行重复上一条，`help` 按分组展示；参数级补全、跨会话历史、分页、语法高亮、transcript、IO 重定向都还没有（各有规划小节）；`--init` 提供脚本化回放，但不是通用 `source`。
-- **命令全集与逐条实现状态以 9.2.00 为准**，本节不重复列表，避免两处口径漂移。
-
-后面讲具体命令的实现时沿用这里的约定：一个命令一个文件，`RunE` 里只和 `Client` 打交道，需要分组就加 annotation。
+本节简要介绍了调试器前端UI层的一些设计，包括命令行调试界面、调试命令管理、用户交互管理，以及脚本化交互与会话复用这一扩展方向，在后面的实现部分我们将进一步结合源码来展开。
