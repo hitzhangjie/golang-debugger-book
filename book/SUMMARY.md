@@ -92,7 +92,7 @@
     * [9.2.12 godbg attach+waitfor](9-develop-sym-debugger/2-核心调试逻辑/12-godbg_attach_waitfor.md)
     * [9.2.13 godbg exec](9-develop-sym-debugger/2-核心调试逻辑/13-godbg_exec.md)
     * [9.2.14 godbg debug](9-develop-sym-debugger/2-核心调试逻辑/14-godbg_debug.md)
-    * [9.2.15 godbg core](9-develop-sym-debugger/2-核心调试逻辑/15-tinydbg_core.md)
+    * [9.2.15 godbg core（文件解析）](9-develop-sym-debugger/2-核心调试逻辑/15-godbg_core.md)
     * [9.2.16 godbg connect](9-develop-sym-debugger/2-核心调试逻辑/16-tinydbg_connect.md)
     * [9.2.17 godbg trace](9-develop-sym-debugger/2-核心调试逻辑/17-tinydbg_trace.md)
     * [9.2.18 evalexpr表达式计算引擎](9-develop-sym-debugger/2-核心调试逻辑/18-how_evalexpr_works.md)
