@@ -194,6 +194,8 @@
 
 上述调试命令能力大致是一个现代 Go 符号级调试器所要支持的功能全集，可以达到工程上的应用要求了。如果读者有使用过 go-delve/delve，会发现上面的功能基本上全是 go-delve/delve 的调试命令；这里额外增加了一个受 gdb 启发的 ptype 来打印类型详情。表格中的两列状态分别说明本书是否支持，以及 dlv 是否支持，读者可以据此了解两者在能力范围上的差异。
 
+> 特别说明：`continue`、`pmem`、`regs` 的基础实现在第 6 章已经具备，因此第 9 章不再为它们重复保留空占位小节；9.2.49/50 只讲述 `examinemem`/`x` 与 `regs` 这些最终命令名的别名接入和上下文修正。9.2.30 起的小节补齐源码级 `next`/`step`、`step-instruction`/`next-instruction`、只读 `core` 会话、`args`/`locals`/`vars`/`whatis`/`ptype`/`types`、`frame`/`up`/`down`/`deferred`、`display`/`config`/`dump`/`rebuild`，最终索引与状态见 [9.2.52](52-summary.md)。
+
 > 写这本书的初衷是为了解释如何开发一款符号级调试器，而非为了写一个新的调试器。考虑到调试功能完整度、相关知识的覆盖度、工程的复杂度、个人时间有限等诸多因素，godbgv2 从零实现时仅支持 linux/amd64 下的核心功能，并提供 native backend；record & replay（rr）和 DAP 等内容放在扩展阅读里介绍。对照 dlv 的支持情况，读者可以清楚看到 godbgv2 支持哪些能力、哪些能力明确留作扩展。
 
 ### 还需要注意什么
