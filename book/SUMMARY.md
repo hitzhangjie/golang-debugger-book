@@ -136,6 +136,7 @@
     * [9.2.61 godbg> rebuild](9-develop-sym-debugger/2-核心调试逻辑/61-debug_rebuild.md)
     * [9.2.62 godbg> examinemem / x](9-develop-sym-debugger/2-核心调试逻辑/62-debug_pmem_alias.md)
     * [9.2.63 godbg> regs](9-develop-sym-debugger/2-核心调试逻辑/63-debug_regs_alias.md)
+    * [9.2.64 godbg> sources](9-develop-sym-debugger/2-核心调试逻辑/64-debug_sources.md)
     * [9.2.65 9.2 能力收口](9-develop-sym-debugger/2-核心调试逻辑/65-summary.md)
   * [9.3 高级功能扩展](9-develop-sym-debugger/3-高级功能扩展/README.md)
     * [9.3.100 集成starlark](9-develop-sym-debugger/3-高级功能扩展/100-howto_integrate_starlark.md)
