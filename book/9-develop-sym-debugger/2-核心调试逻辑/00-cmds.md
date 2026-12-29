@@ -6,7 +6,7 @@
 
 > 历史说明：第 9 章早期版本以 tinydbg（基于 go-delve/delve 裁剪的符号级调试器）为 demo；现在配套实现是 godbgv2。两者的命令形态有继承关系，但代码与能力边界以 godbgv2 为准。
 
-> 图例：计划支持表示本书是否打算做到；已经支持表示 godbgv2 当前是否可用；dlv是否支持表示 go-delve/delve 是否提供对应能力。Y 表示是，N 表示否，桩表示命令已注册但尚未真正实现，部分表示可用但有明确边界。能力判定以命令可用性为准。
+> 图例：计划支持表示本书是否打算做到；已经支持表示 godbgv2 当前是否可用；dlv是否支持表示 go-delve/delve 是否提供对应能力。Y 表示是，N 表示否，桩表示命令已注册但尚未真正实现，部分表示可用但有明确边界，尚未实现表示当前还不能用。能力判定以命令可用性为准。
 
 ### 支持多种调试对象
 
@@ -16,7 +16,7 @@
 | `godbg exec <prog>` | 启动并调试指定的可执行文件；支持 `--` 之后的参数透传、`--disable-aslr` | executable | Y | Y | Y |
 | `godbg debug [dir\|file]` | 编译并调试 main 包；固定 `-N -l -compressdwarf=false`，产物 `__debug_bin__` | go main package | Y | Y | Y |
 | `godbg test` | 调试测试函数 | test package | N | N | Y |
-| `godbg core <corefile> <executable>` | 调试 core 文件；后端 `pkg/proc/core` 已能解析，`cmd/core.go` 仍是桩，返回明确错误 | core dump | Y | 桩 | Y |
+| `godbg core <corefile> <executable>` | 调试 core 文件。尚未实现：后端 `pkg/proc/core` 能解析一部分 core 文件，`cmd/core.go` 仍是桩 | core dump | Y | 尚未实现 | Y |
 | `godbg connect <addr>` | 连接 headless 调试服务端；仅 TCP | remote | Y | Y | Y |
 
 > ps：为什么不支持 `godbg test` ？
@@ -210,14 +210,14 @@
 | `godbg> rebuild` | - | 重新编译目标可执行文件并再次启动 | N | N | Y |
 | `godbg> exit` | quit / q | 退出调试会话，按启动方式执行清理（kill/detach） | Y | Y | Y |
 | `godbg> help` | h | 按分组显示命令帮助 | Y | Y | Y |
-| `godbg core <corefile> <executable>` | | 读取并调试 core 文件；命令仍是桩 | Y | 桩 | Y |
+| `godbg core <corefile> <executable>` | | 读取并调试 core 文件。尚未实现：后端能解析一部分 core 文件，命令仍是桩 | Y | 尚未实现 | Y |
 
-这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出操作。`exit`、`help` 已经可用。`godbg core` 计划支持，当前仍是桩。
+这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出操作。`exit`、`help` 已经可用。`godbg core` 尚未实现。
 
 > ps: 为什么不支持 `config`、`dump`、`edit`、`rebuild`？
 >
 > - `config` 依赖配置文件系统，用来保存别名、输出格式等用户偏好。这能提升体验，但不是核心调试逻辑，相关设计见 9.3.107；
-> - `dump` 根据当前进程状态写出 core 文件，和 `godbg core` 分别对应生成与读取。写出 core 需要整理内存映射、线程寄存器等现场，篇幅较大，本书把重点放在读取与调试 core；
+> - `dump` 根据当前进程状态写出 core 文件，和 `godbg core` 分别对应生成与读取。写出 core 需要整理内存映射、线程寄存器等现场，篇幅较大；`godbg core` 目前也尚未实现；
 > - `edit`、`rebuild` 解决的是调试中发现问题后切到编辑器修改、再重新编译启动的便利，属于工作流优化，不增加新的核心调试能力。
 >
 > dlv 支持这四条命令。读者如果要实现成 dlv 那样，需要分别补上配置读写、core 写出、编辑器拉起，以及重新编译并重启目标进程。
@@ -253,7 +253,7 @@
 
 ##### 命令、选项的扩展要有良好简洁的支持
 
-- 调试器有多种启动方式，对应多个启动命令（`exec`、`debug`、`attach`、`core`、`connect`），各有不同参数；会话内又有 `break`、`condition`、`trace` 等命令。如何可扩展地管理这些命令及选项，需要仔细考虑；
+- 调试器有多种启动方式，对应多个启动命令（`exec`、`debug`、`attach`、`core`、`connect`），各有不同参数；其中 `godbg core` 尚未实现。会话内又有 `break`、`condition`、`trace` 等命令。如何可扩展地管理这些命令及选项，需要仔细考虑；
 - 选项尽量遵循 GNU/POSIX 风格，在消除歧义的前提下同时支持长选项、短选项。
 
 ##### 调试器应满足个性化定义
@@ -275,4 +275,4 @@
 
 ### 本节小结
 
-本节是对第 9 章符号级调试器 godbgv2 的功能型需求与非功能性需求的总体分析：哪些命令计划支持、哪些已经可用、哪些只是桩、哪些是本书有意不做，以及 dlv 是否支持对应能力。后面的小节会按 tag 逐个展开实现，读者可以把本节当作「能力地图」，也可以把 `godbgv2/docs/FEATURE-MATRIX.md` 当作更细的对照表。接下来进入具体命令的设计实现，Let's Go！
+本节是对第 9 章符号级调试器 godbgv2 的功能型需求与非功能性需求的总体分析：哪些命令计划支持、哪些已经可用、哪些尚未实现、哪些是本书有意不做，以及 dlv 是否支持对应能力。后面的小节会按 tag 逐个展开实现，读者可以把本节当作「能力地图」，也可以把 `godbgv2/docs/FEATURE-MATRIX.md` 当作更细的对照表。接下来进入具体命令的设计实现，Let's Go！
