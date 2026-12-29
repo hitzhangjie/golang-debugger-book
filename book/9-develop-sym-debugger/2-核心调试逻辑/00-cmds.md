@@ -16,7 +16,7 @@
 | `godbg exec <prog>` | 启动并调试指定的可执行文件；支持 `--` 之后的参数透传、`--disable-aslr` | executable | Y | Y | Y |
 | `godbg debug [dir\|file]` | 编译并调试 main 包；固定 `-N -l -compressdwarf=false`，产物 `__debug_bin__` | go main package | Y | Y | Y |
 | `godbg test` | 调试测试函数 | test package | N | N | Y |
-| `godbg core <corefile> <executable>` | 调试 core 文件。尚未实现：后端 `pkg/proc/core` 能解析一部分 core 文件，`cmd/core.go` 仍是桩 | core dump | Y | 尚未实现 | Y |
+| `godbg core <corefile> <executable>` | 调试 core 文件。尚未实现，见 [#254](https://github.com/hitzhangjie/golang-debugger-book/issues/254) | core dump | Y | 尚未实现 | Y |
 | `godbg connect <addr>` | 连接 headless 调试服务端；仅 TCP | remote | Y | Y | Y |
 
 > ps：为什么不支持 `godbg test` ？
@@ -33,7 +33,7 @@
 | `godbg debug/exec/attach --headless --listen <addr>` | 启动调试服务器，允许调试客户端远程连接 (JSON-RPC)；只支持 TCP | Y | Y | Y |
 | `godbg connect <addr>` | 启动调试客户端，连接远程调试服务器；只支持 TCP | Y | Y | Y |
 | `godbg dap` | 启动调试服务器，且支持DAP协议，允许VSCode等通过DAP集成 | N | N | Y |
-| `godbg> trace <regexp>` | 跟踪程序执行的函数。godbgv2 在调试会话内提供 `trace`；dlv 同时提供会话内 `trace` 和顶层 `dlv trace` | Y | bp-based | bp-based + ebpf-based |
+| `godbg trace` | 跟踪程序执行的函数。godbgv2 在调试会话内提供 `trace`，没有顶层 `godbg trace`；dlv 同时提供会话内 `trace` 和顶层 `dlv trace` | Y | bp-based | bp-based + ebpf-based |
 | `godbg <...> --disable-aslr` | 禁用ASLR地址随机化；通过 `setarch -R` 实现 | Y | Y | Y |
 | `godbg --backend=gdb/lldb/rr` | 使用其他调试器实现代替native实现 | N | N | Y |
 | `godbg --accept-multiclient` | 同一调试服务端接受多个客户端 | N | N | Y |
@@ -210,9 +210,9 @@
 | `godbg> rebuild` | - | 重新编译目标可执行文件并再次启动 | N | N | Y |
 | `godbg> exit` | quit / q | 退出调试会话，按启动方式执行清理（kill/detach） | Y | Y | Y |
 | `godbg> help` | h | 按分组显示命令帮助 | Y | Y | Y |
-| `godbg core <corefile> <executable>` | | 读取并调试 core 文件。尚未实现：后端能解析一部分 core 文件，命令仍是桩 | Y | 尚未实现 | Y |
+| `godbg core <corefile> <executable>` | | 读取并调试 core 文件。尚未实现，见 [#254](https://github.com/hitzhangjie/golang-debugger-book/issues/254) | Y | 尚未实现 | Y |
 
-这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出操作。`exit`、`help` 已经可用。`godbg core` 尚未实现。
+这些调试命令涉及到自定义配置、生成核心转储、查看或者修改源码、修改后重新编译，以及查看帮助、退出操作。`exit`、`help` 已经可用。`godbg core` 尚未实现，见 [#254](https://github.com/hitzhangjie/golang-debugger-book/issues/254)。
 
 > ps: 为什么不支持 `config`、`dump`、`edit`、`rebuild`？
 >
