@@ -105,7 +105,7 @@
     * [9.2.25 godbg> trace](9-develop-sym-debugger/2-核心调试逻辑/25-debug_trace.md)
     * [9.2.26 godbg> watch](9-develop-sym-debugger/2-核心调试逻辑/26-debug_watch.md)
     * [9.2.32 godbg> funcs](9-develop-sym-debugger/2-核心调试逻辑/32-debug_funcs.md)
-    * [9.2.33 godbg> vars](9-develop-sym-debugger/2-核心调试逻辑/33-debug_vars.md)
+    * [9.2.33 godbg> print（一）变量定位](9-develop-sym-debugger/2-核心调试逻辑/33-debug_vars.md)
     * [9.2.34 godbg> bt](9-develop-sym-debugger/2-核心调试逻辑/34-debug_bt.md)
     * [9.2.38 goroutines：列举全部 goroutine](9-develop-sym-debugger/2-核心调试逻辑/100-debug_goroutines.md)
     * [9.2.40 goroutine 逻辑切换与多线程调试](9-develop-sym-debugger/2-核心调试逻辑/100-multi-threads.md)
