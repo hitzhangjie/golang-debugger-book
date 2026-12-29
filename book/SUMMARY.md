@@ -112,6 +112,7 @@
     * [9.2.24 godbg> set](9-develop-sym-debugger/2-核心调试逻辑/24-debug_set.md)
     * [9.2.25 godbg> goroutines](9-develop-sym-debugger/2-核心调试逻辑/25-debug_goroutines.md)
     * [9.2.27 godbg> goroutine 逻辑切换](9-develop-sym-debugger/2-核心调试逻辑/27-debug_goroutine.md)
+    * [9.2.28 godbg> threads/thread](9-develop-sym-debugger/2-核心调试逻辑/28-debug_threads.md)
   * [9.3 高级功能扩展](9-develop-sym-debugger/3-高级功能扩展/README.md)
     * [9.3.100 集成starlark](9-develop-sym-debugger/3-高级功能扩展/100-howto_integrate_starlark.md)
     * [9.3.101 基于eBPF跟踪](9-develop-sym-debugger/3-高级功能扩展/101-howto_tracing_via_ebpf.md)
