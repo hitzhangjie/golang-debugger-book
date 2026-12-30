@@ -351,6 +351,309 @@ CFI信息表第一行：`foo [R7]+0 s u u u s s s a r1`，它表示PC=foo处地�
 
 至此，关于调用帧信息表的介绍可以宣布告一段落了。
 
+### godbgv2 实现：.debug_frame 解析与 CFA 行状态机
+
+> 本节引用的 `pkg/dwarf/frame.go`、`pkg/dwarf/frame_test.go` 代码和行号均以 godbgv2 的 tag `ch8.5.3` 为准。前面的规范把 CFI 描述为“地址 + CFA + 每个寄存器的 unwind rule”；这个快照只实现了其中的 CFA 一列：它能解析 `.debug_frame`、对给定 PC 查回 CFA 规则，但还没有保存各寄存器的恢复规则，也没有在本文件里实现逐帧展开调用栈。
+
+代码与理论的对应关系如下：
+
+| 理论中的概念 | ch8.5.3 中的对应物 | 位置 |
+|---|---|---|
+| CIE、FDE | `ParseFrame` 内的局部 `cie` 类型、`FDE` | `frame.go:75-83`、`28-34` |
+| CFA 计算规则 | `CfaRule` | `frame.go:20-26` |
+| CFI 表的每一行 | `cfaRow` | `frame.go:36-40` |
+| FDE 的地址范围 | `FDE.Begin`、`FDE.End` | `frame.go:28-34` |
+| CIE/FDE 中的字节码 | `cfiState.run2` | `frame.go:239-456` |
+| 按地址查找 FDE | `FDEForPC` | `frame.go:47-55` |
+| 执行到位置 L1 得到规则 | `ParseFrame` 预先物化行，`CFAForPC` 查表 | `frame.go:57-70` |
+| 寄存器 unwind rule、调用地址 | 未保存、未实现 | 见下文边界 |
+
+#### 数据结构：FDE 只保存 CFA 行
+
+下面的结构定义来自 `pkg/dwarf/frame.go:20-45`（tag `ch8.5.3`）：
+
+```go
+// CfaRule CFA 计算规则
+type CfaRule struct {
+	Reg    uint64 // 基准寄存器（DWARF 编号）
+	Offset int64  // 偏移
+	IsExpr bool   // 是否为表达式形式
+	Expr   []byte
+}
+
+// FDE 帧描述条目
+type FDE struct {
+	Begin uint64 // 起始地址
+	End   uint64 // 结束地址（不含）
+
+	cfaRows []cfaRow // 地址 → CFA 规则（状态机执行期间累积）
+}
+
+// cfaRow CFA 规则随地址推进的变化记录
+type cfaRow struct {
+	loc  uint64
+	rule CfaRule
+}
+
+// FrameTable 帧信息表
+type FrameTable struct {
+	fdes []FDE
+}
+```
+
+`CfaRule.Reg` 和 `CfaRule.Offset` 对应 CFA 定义指令中的“寄存器 + 偏移”形式；`IsExpr`、`Expr` 对应 `DW_CFA_def_cfa_expression`，保存表达式的原始字节。`cfaRow` 把“地址 → CFA 规则”记录成切片，`FDE` 只保留地址区间和这些行。CIE 的因子、初始指令和返回地址寄存器编号都只出现在 `ParseFrame` 的函数局部；解析完成后 `FrameTable` 只持有 FDE 切片。
+
+这也意味着，理论表中除 CFA 列以外的寄存器规则列，在这个数据结构里没有落脚点。解析器后面虽然识别了若干寄存器规则指令，但只是把操作数消费掉，让字节流继续向前走。
+
+#### ParseFrame：先 CIE 后 FDE 的流式解析
+
+入口函数接收整个 `.debug_frame` 节的字节和调用方指定的地址宽度 `addrSize`。下面的声明与局部 CIE 结构来自 `pkg/dwarf/frame.go:72-83`（tag `ch8.5.3`）：
+
+```go
+// ParseFrame 解析 .debug_frame（v4）节数据
+func ParseFrame(data []byte, addrSize int) (*FrameTable, error) {
+	ft := &FrameTable{}
+	type cie struct {
+		offset    uint32
+		codeAlign uint64
+		dataAlign int64
+		raReg     uint64
+		initInstr []byte
+		initCFA   CfaRule
+	}
+	var cies []cie
+```
+
+局部 `cie` 保存了条目的节内偏移、两个对齐因子、返回地址寄存器编号、初始指令，以及执行初始指令后得到的初始 CFA。后文会看到，`raReg` 在解析 FDE 时并没有被使用。
+
+外层按 4 字节小端长度切分条目：长度字段后的第一个 4 字节是 CIE_id 或 CIE_pointer，`0xffffffff` 表示 CIE，否则表示 FDE（`frame.go:86-108`）。因此这里处理的是 DWARF32 的 32 位长度和 32 位 CIE 指针，没有 64 位格式分支。
+
+CIE 部分读取 `version` 并检查它是否为 1、3 或 4（`frame.go:110-116`），随后读取以 NUL 结尾的 augmentation 字符串。augmentation 以 `z` 开头时，代码在字符串之后读取一个 ULEB（`frame.go:133-141`，代码把它当作增广数据长度），之后直接读取 `codeAlign`、`dataAlign`、`raReg` 三个因子，并把剩余字节作为初始指令流（`frame.go:149-161`）。这段路径没有读取或跳过规范中 CIE 的 `address_size`、`segment_size` 字段，也没有处理段选择器；对 `z` 的增广内容也没有解析。快照测试使用的 Go 产物 CIE 是 version 3、augmentation 为空，走这条路径可以工作；代码虽然接受 version 4，但不能据此认为它能正确解析含 `address_size`、`segment_size` 的 v4 CIE。
+
+读出初始指令后，代码新建一个状态机（`loc=0`、`cfa` 为空），执行 `initInstr`，然后只把最终 `cfa` 记为 `c.initCFA`（`pkg/dwarf/frame.go:170-181`，tag `ch8.5.3`）：
+
+```go
+	// 执行 CIE 初始指令得到初始 CFA 规则
+	st := &cfiState{
+		codeAlign: codeAlign,
+		dataAlign: dataAlign,
+		loc:       0,
+		cfa:       CfaRule{},
+	}
+	if err := st.run(instr); err != nil {
+		return nil, err
+	}
+	c.initCFA = st.cfa
+	cies = append(cies, c)
+```
+
+这正是“CIE 的 initial_instructions 初始化第一行”的裁剪版：寄存器规则和中间生成的行都不保留，只保留最终 CFA。CIE 初始指令里常见的 `DW_CFA_offset`、`DW_CFA_same_value` 等，只在这一步被消费掉。
+
+遇到 FDE 时，代码在已经读到的 `cies` 中查找 `offset == CIE_pointer` 的项，找不到就报错（`frame.go:185-194`）。因此 FDE 引用的 CIE 必须已经在前面出现。FDE 体按“CIE 指针（4 字节）+ 起始地址（`addrSize` 字节）+ 地址范围（`addrSize` 字节）+ 指令流”读取，没有段选择器（`frame.go:196-203`）。随后的处理来自 `pkg/dwarf/frame.go:196-219`（tag `ch8.5.3`）：
+
+```go
+	// FDE 体布局：CIE 指针(4) + 起始地址(addrSize)
+	// + 地址范围(addrSize) + 指令流
+	if len(entry) < 4+2*addrSize {
+		return nil, fmt.Errorf("truncated FDE")
+	}
+	begin := readUintLE(entry[4 : 4+addrSize])
+	end := begin + readUintLE(entry[4+addrSize:4+2*addrSize])
+	instr := entry[4+2*addrSize:]
+
+	st := &cfiState{
+		codeAlign: c.codeAlign,
+		dataAlign: c.dataAlign,
+		loc:       begin,
+		cfa:       c.initCFA,
+	}
+	if err := st.run(instr); err != nil {
+		fmt.Fprintf(os.Stderr, "FDE %#x [%#x,%#x) FAILED: %v instr=%x\n", entryOff, begin, end, err, instr)
+		return nil, err
+	}
+	ft.fdes = append(ft.fdes, FDE{
+		Begin:   begin,
+		End:     end,
+		cfaRows: st.rows,
+	})
+```
+
+所以 FDE 的指令不是查询时临时解释的，而是在 `ParseFrame` 中一次性执行成行表，最后和地址范围一起存入 `FrameTable`。失败路径在 tag 中还会向 stderr 打印调试信息，这是快照中的临时输出，不属于 CFI 语义。
+
+#### 按 PC 查询：FDEForPC 与 CFAForPC
+
+查询接口很短，完整实现如下（`pkg/dwarf/frame.go:47-70`，tag `ch8.5.3`）：
+
+```go
+// FDEForPC 返回覆盖地址 pc 的 FDE
+func (ft *FrameTable) FDEForPC(pc uint64) (*FDE, error) {
+	for i := range ft.fdes {
+		if pc >= ft.fdes[i].Begin && pc < ft.fdes[i].End {
+			return &ft.fdes[i], nil
+		}
+	}
+	return nil, fmt.Errorf("no FDE covers pc %#x", pc)
+}
+
+// CFAForPC 返回地址 pc 处的 CFA 规则
+func (ft *FrameTable) CFAForPC(pc uint64) (*CfaRule, error) {
+	fde, err := ft.FDEForPC(pc)
+	if err != nil {
+		return nil, err
+	}
+	// 取 <= pc 的最近规则
+	for i := len(fde.cfaRows) - 1; i >= 0; i-- {
+		if fde.cfaRows[i].loc <= pc {
+			return &fde.cfaRows[i].rule, nil
+		}
+	}
+	return nil, fmt.Errorf("no CFA rule for pc %#x", pc)
+}
+```
+
+`FDEForPC` 线性遍历 `fdes`，寻找第一个满足 `pc >= Begin && pc < End` 的 FDE；区间左闭右开，正好对应 FDE 的 `address_range`。找不到时返回错误。`CFAForPC` 先找到 FDE，再从 `cfaRows` 末尾向前找第一条 `loc <= pc` 的行，返回它的 CFA 规则；如果 FDE 覆盖了该 PC 却没有任何不晚于它的行，同样返回错误。
+
+这对应理论中“从 CIE 初始规则开始执行，直到给定位置 L1”的用法：`ParseFrame` 已经把 CIE、FDE 指令执行成按地址排列的行，查询只需找到不晚于 PC 的最后一行。条件用的是 `<=`，所以 PC 恰好落在某条 advance 后的地址时，使用的是新行。需要注意，快照不会自动在 FDE 的 `Begin` 处补一行，它依赖 FDE 指令在起始地址处先 `emit`；如果某个 FDE 的第一条指令是向前推进地址的 advance、而不是定义 CFA 的指令，查询 `Begin` 可能得到 `no CFA rule`。这是该实现的最小化假设。
+
+#### 解释字节码：run 与 run2
+
+`ch8.5.3` 中 `run` 只是包了一层调试打印，真正解释字节码的是 `run2`。下面的 `run` 来自 `pkg/dwarf/frame.go:234-237`（tag `ch8.5.3`）：
+
+```go
+func (st *cfiState) run(instr []byte) error {
+	fmt.Fprintf(os.Stderr, "RUN loc=%#x instr=%x\n", st.loc, instr) // TEMP
+	return st.run2(instr)
+}
+```
+
+其中 `TEMP` 日志是 tag 快照状态，每执行一段 CIE/FDE 指令都会向 stderr 打印；它不改变解析结果。
+
+`run2` 用 `emit` 闭包把当前 CFA 写到当前地址（`pkg/dwarf/frame.go:240-246`，tag `ch8.5.3`）：
+
+```go
+	emit := func() {
+		if n := len(st.rows); n > 0 && st.rows[n-1].loc == st.loc {
+			st.rows[n-1].rule = st.cfa
+			return
+		}
+		st.rows = append(st.rows, cfaRow{loc: st.loc, rule: st.cfa})
+	}
+```
+
+同一地址上的多次更新合并为一行；advance 类指令先改 `loc` 再 `emit`，所以每个新地址都会留下一个快照，即使 CFA 规则的值没有变化。定义 CFA 的指令则不移动地址，只更新当前地址对应的规则。
+
+影响 CFA 的指令及快照中的行为如下（行号均指 `pkg/dwarf/frame.go`）：
+
+| 操作码 | 行号 | CFA 状态机中的行为 |
+|---|---|---|
+| `DW_CFA_nop`（0x00） | 253 | 什么也不做 |
+| `DW_CFA_set_loc`（0x01） | 254-260 | 读取 8 字节小端绝对地址赋给 `loc`，然后 `emit`；没有检查新地址必须更大 |
+| `DW_CFA_advance_loc1/2/4`（0x02-0x04） | 262-284 | 分别读取 1、2、4 字节增量，`loc += 增量 * codeAlign`，然后 `emit` |
+| `DW_CFA_advance_loc` 紧凑形式（0x40-0x7f） | 286-289 | 增量位于操作码低 6 位，`loc += delta * codeAlign`，然后 `emit` |
+| `DW_CFA_def_cfa`（0x0c） | 406-418 | 读取寄存器 ULEB 和非因子化偏移 ULEB，替换整条 CFA 规则，然后 `emit` |
+| `DW_CFA_def_cfa_register`（0x0d） | 420-427 | 只替换基准寄存器，保留偏移，然后 `emit` |
+| `DW_CFA_def_cfa_offset`（0x0e） | 429-436 | 只替换非因子化偏移，保留基准寄存器，然后 `emit` |
+| `DW_CFA_def_cfa_sf`（0x12） | 379-392 | 读取寄存器 ULEB 和有符号因子化偏移 SLEB，`Offset = off * dataAlign`，替换整条规则，然后 `emit` |
+| `DW_CFA_def_cfa_offset_sf`（0x13） | 394-404 | 读取有符号因子化偏移 SLEB，`Offset = off * dataAlign`，保留基准寄存器，然后 `emit` |
+| `DW_CFA_def_cfa_expression`（0x0f） | 438-449 | 读取长度 ULEB 和表达式字节，保存 `IsExpr=true`、`Expr`，然后 `emit` |
+
+其余被识别的字节码不改变 CFA，只负责消费操作数或直接忽略。它们说明这个解析器“认出了指令”，但并没有实现理论中的寄存器规则列：
+
+| 操作码 | 行号 | 实际处理 |
+|---|---|---|
+| `DW_CFA_offset` 紧凑形式（0x80-0xbf） | 291-298 | 寄存器号在操作码低 6 位；只读取并丢弃一个 ULEB 因子化偏移 |
+| `DW_CFA_restore` 紧凑形式（0xc0-0xff） | 300-301 | 忽略，不恢复任何初始寄存器规则 |
+| `DW_CFA_offset_extended`（0x05） | 303-312 | 读取并丢弃寄存器号 ULEB、因子化偏移 ULEB |
+| `DW_CFA_restore_extended`（0x06） | 314-319 | 读取并丢弃寄存器号 ULEB |
+| `DW_CFA_undefined`（0x07） | 321-326 | 读取并丢弃寄存器号 ULEB |
+| `DW_CFA_same_value`（0x08） | 328-333 | 读取并丢弃寄存器号 ULEB |
+| `DW_CFA_register`（0x09） | 335-344 | 读取并丢弃两个寄存器号 ULEB |
+| `DW_CFA_remember_state`、`DW_CFA_restore_state`（0x0a、0x0b） | 346-350 | 都直接忽略，没有维护规范中的隐式状态栈 |
+| `DW_CFA_expression`（0x10） | 352-366 | 读取并丢弃寄存器号 ULEB、长度 ULEB 和表达式字节 |
+| `DW_CFA_offset_extended_sf`（0x11） | 368-377 | 读取并丢弃寄存器号 ULEB、有符号因子化偏移 SLEB |
+
+`switch` 之外的任何操作码都会进入默认分支，返回 `unsupported DW_CFA opcode`（`frame.go:451-452`）。例如规范中的 `DW_CFA_val_offset`、`DW_CFA_val_offset_sf`、`DW_CFA_val_expression` 在这个快照里都不能执行。
+
+有三个分支值得对照规范单独看。`DW_CFA_advance_loc` 的紧凑形式把 delta 放进操作码低 6 位（`pkg/dwarf/frame.go:286-289`，tag `ch8.5.3`）：
+
+```go
+	case op&0xc0 == 0x40: // DW_CFA_advance_loc 紧凑形式
+		// 操作数内嵌于操作码低 6 位，loc 前进 delta*codeAlign
+		st.loc += uint64(op&0x3f) * st.codeAlign
+		emit()
+```
+
+`DW_CFA_def_cfa_offset_sf` 体现了理论中的“有符号因子化偏移”（`pkg/dwarf/frame.go:394-404`，tag `ch8.5.3`）：
+
+```go
+	case op == 0x13: // DW_CFA_def_cfa_offset_sf
+		// 操作数 SLEB 为因子化偏移：实际偏移 = SLEB × dataAlign。
+		// 例：go 函数入口处 SLEB(−2) × dataAlign(−4) = +8，
+		// 即 CFA = rsp+8（返回地址位于 [rsp]）
+		off, n, err := readSLEBAtN(instr)
+		if err != nil {
+			return err
+		}
+		instr = instr[n:]
+		st.cfa.Offset = off * st.dataAlign
+		emit()
+```
+
+`ch8.5.3` 测试所用 Go x86-64 fixture 的 CIE 中 `dataAlign` 是 -4，`DW_CFA_def_cfa_offset_sf` 的操作数 -2 乘以 -4 得到 +8。因此在该 fixture 的 `main.main` 入口处，CFA 规则是“基准寄存器 `rsp`，偏移 8”。这也把上文的因子化偏移和实际栈回溯中的 `rsp+8` 连了起来。
+
+`DW_CFA_def_cfa_expression` 则只完成表达式字节的保存（`pkg/dwarf/frame.go:438-449`，tag `ch8.5.3`）：
+
+```go
+	case op == 0x0f: // DW_CFA_def_cfa_expression
+		length, n, err := readULEBAtN(instr)
+		if err != nil {
+			return err
+		}
+		instr = instr[n:]
+		if len(instr) < int(length) {
+			return fmt.Errorf("truncated DW_CFA_def_cfa_expression")
+		}
+		st.cfa = CfaRule{IsExpr: true, Expr: instr[:length]}
+		instr = instr[length:]
+		emit()
+```
+
+虽然前面的章节已经实现了 DW_OP 栈机，但在 `frame.go` 的这个快照里并没有调用它来求值 `Expr`；`CFAForPC` 只是把带原始表达式字节的 `CfaRule` 返回给调用方。同理，`DW_CFA_expression` 只被消费，既没有保存成寄存器规则，也没有求值；`DW_CFA_val_expression` 则根本不在支持列表中。
+
+操作数解析由同文件的 `readULEBAtN`、`readSLEBAtN` 完成（`frame.go:458-473`）。它们基于同包的 LEB128 读取实现，同时返回值以及已消耗的字节数，便于解释器在字节流中继续前进。
+
+#### 测试：main.main 入口的 CFA
+
+`TestParseFrame` 从 `_fixtures/loop` 读取 `.debug_frame`，调用 `ParseFrame(data, 8)`（`pkg/dwarf/frame_test.go:30-33`），再用 `debug/gosym` 解析 `main.main` 的入口地址（`frame_test.go:35-46`），最后查询该地址的 CFA。关键断言如下（`pkg/dwarf/frame_test.go:47-57`，tag `ch8.5.3`）：
+
+```go
+	cfa, err := ft.CFAForPC(uint64(fn.Entry))
+	if err != nil {
+		t.Fatalf("CFAForPC error: %v", err)
+	}
+	t.Logf("main.main CFA: reg=%d offset=%d", cfa.Reg, cfa.Offset)
+
+	// go 函数入口的 CFA 约定以 rsp 为基准（rsp 为 DWARF 寄存器 7）
+	if cfa.Reg != 7 {
+		t.Fatalf("expect CFA base register rsp(7), got %d", cfa.Reg)
+	}
+	t.Logf("main.main CFA: rsp%+d", cfa.Offset)
+```
+
+运行这个测试，日志会给出 `main.main CFA: reg=7 offset=8`，并打印 `main.main CFA: rsp+8`。需要区分“断言”和“观察值”：测试真正硬性检查的是基准寄存器 `cfa.Reg == 7`（第 53-56 行），偏移只用 `t.Logf` 记录（第 51、57 行）。因此 `rsp+8` 是这份 fixture 在当前编译产物上的结果，偏移会随 Go 版本、编译选项和函数栈帧布局变化。测试文件开头的注释（第 10-12 行）还提到“断言非负”，但该 tag 的断言体里并没有检查偏移非负这一条，正文这里按实际代码和运行结果描述。
+
+另一个测试 `TestFrameFDEForPC`（`frame_test.go:60-94`）验证入口地址一定能被某个 FDE 覆盖，并确认越界地址 `0x1` 会让 `FDEForPC` 返回错误。它覆盖的是 FDE 的地址区间匹配和错误路径，而不是寄存器恢复。
+
+#### 教学裁剪与边界
+
+- **只实现 CFA 规则。** `CfaRule`、`cfaRow` 和 `FDE` 的结构决定了它只能保存 CFA 规则；`DW_CFA_offset`、`same_value`、`undefined`、`register`、`expression` 等寄存器规则即使被识别，也只消费操作数，不保存、不恢复。用这些规则恢复返回地址和 caller 寄存器，以及递归逐帧展开调用栈，都不在 `ch8.5.3` 的范围内。
+- **CIE 只贡献初始 CFA。** `ParseFrame` 执行了 CIE 初始指令，但只留下最终 `st.cfa`。`raReg` 被读入局部结构后未参与后续解析；CIE 的寄存器初始规则和 `remember_state`/`restore_state` 的状态栈也没有保留。
+- **表达式不执行。** `DW_CFA_def_cfa_expression` 只把原始字节存进 `CfaRule.Expr`，没有调用 DW_OP 栈机；`DW_CFA_expression` 也没有保存成寄存器规则，`DW_CFA_val_expression` 则不在支持列表中。
+- **格式假设明确。** 只解析 `.debug_frame`，不解析 `.eh_frame`；按小端、DWARF32 的 32 位长度和 CIE 指针处理；`set_loc` 固定读取 8 字节；地址宽度由调用方的 `addrSize` 提供；没有段选择器或重定位处理；要求 CIE 出现在被它引用的 FDE 之前，不提供额外的兼容路径。版本检查接受 1、3、4，但读取因子的路径没有处理 v4 CIE 的 `address_size`、`segment_size` 字段。
+- **行表依赖起始位置有规则产生。** FDE 解析前不会自动在 `Begin` 处落一行，需要 FDE 指令流在起始地址先执行一次会 `emit` 的指令；前进了地址才第一次 `emit` 的 FDE，其起始 PC 查询会失败。`FDEForPC` 和 `CFAForPC` 都是线性查找，也没有缓存或二分优化。
+- **快照带临时调试输出。** `run` 中的 `RUN ...` 日志（`frame.go:235`）和 FDE 失败时的 stderr 打印（`frame.go:212`）是 tag 快照中的临时调试代码；当前稍后的分支可能已经去掉或改写它们，阅读时应以本节标注的 tag 为准。
+- **尚未接入调用者。** 在 tag `ch8.5.3` 中，`FDEForPC`、`CFAForPC` 的调用点只有 `frame_test.go`；`frame.go` 头部注释提到的后续 `bt` 命令还没有在本快照里出现。这个实现提供的是栈回溯所需的 CFA 查询原语，不是完整的栈回溯命令。
+
 ### 本节小结
 
-本文详细介绍了DWARF调试信息中的调用帧信息表CFI的相关内容，包括其基本概念、功能作用、表结构设计（CIE和FDE）以及字节码指令系统。通过Motorola 88000架构的具体示例，展示了从源代码到机器指令，再到CFI表构建的完整过程，说明了如何通过CIE和FDE中的指令序列来构建CFI表，以及如何利用这些信息进行栈回溯和调用栈展开。这些知识对于理解调试器的工作原理和程序执行过程具有重要意义。
+本文详细介绍了DWARF调试信息中的调用帧信息表CFI的相关内容，包括其基本概念、功能作用、表结构设计（CIE和FDE）以及字节码指令系统。通过Motorola 88000架构的具体示例，展示了从源代码到机器指令，再到CFI表构建的完整过程，说明了如何通过CIE和FDE中的指令序列来构建CFI表，以及如何利用这些信息进行栈回溯和调用栈展开。godbgv2 的 `ch8.5.3` 则给出了这套模型的一个最小实现：解析 `.debug_frame`，把 CIE/FDE 字节码执行成 CFA 行表，支持按 PC 查找 FDE 和 CFA，并在测试中观察到 `main.main` 入口的 CFA 为 `rsp+8`。它尚未保存寄存器 unwind rule，也没有实现完整的调用栈展开，这为后续的 `bt` 命令留下了扩展空间。这些知识对于理解调试器的工作原理和程序执行过程具有重要意义。
