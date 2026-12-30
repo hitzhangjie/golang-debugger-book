@@ -77,9 +77,9 @@ Figure 2a 定义类型 int 在32位处理器上是4字节有符号数, 图 2b �
 
 其他数据类型也可以通过链接多个DIE（DW_TAG…+DW_AT_type…）来定义一个新的数据类型，例如可以在DW_TAG_pointer_type基础上扩展来支持描述C++的引用类型，或者在基本类型基础上扩展来支持描述Go uintptr的，进而Unsafe.Pointer。
 
-> ps：**关于引用属性的取值的一点补充？**
+> ps：**关于引用属性的取值**
 >
-> 这里为了好理解，引用DIE时使用了一个自然编号。真实DWARF数据存储中，这里不是编号，而是一个偏移量。需要区分编码形式和调试器最终拿到的值：`DW_FORM_ref1`/`ref2`/`ref4` 等 CU 内引用形式里存的是相对编译单元开头的偏移，`DW_FORM_ref_addr` 则是节内偏移；标准库 `debug/dwarf` 在返回属性值时，会统一换算成被引用 DIE 在 `.debug_info` 节中的偏移（`dwarf.Offset`）。godbgv2 的 `typeOfAttr` 拿到的就是这个值，直接用它 `Seek` 到目标 DIE。
+> 这里为了好理解，引用DIE时使用了一个自然编号。真实DWARF数据存储中，这里不是编号，而是一个偏移量。需要区分编码形式和调试器最终拿到的值：`DW_FORM_ref1`/`ref2`/`ref4` 等 CU 内引用形式里存的是相对编译单元开头的偏移，`DW_FORM_ref_addr` 则是节内偏移；标准库 `debug/dwarf` 在返回属性值时，会统一换算成被引用 DIE 在 `.debug_info` 节中的偏移（`dwarf.Offset`）。
 
 ### 数组类型
 
@@ -97,7 +97,7 @@ Figure 2a 定义类型 int 在32位处理器上是4字节有符号数, 图 2b �
 
 通过上述这些属性以及描述数组维度相关的DIE，来共同明确描述一个数组。
 
-举个例子，我们创建一个数组，然后编译构建 `go build -o main -gcflags 'all=-N -l' main.go`, 然后使用作者提供的工具dwarfviewer来可视化文件中DIE之间的依赖关系。
+举个例子，我们创建一个数组，然后编译构建 `go build -o main -gcflags 'all=-N -l' main.go`, 然后使用 dwarfviewer 工具来可视化文件中DIE之间的依赖关系。
 
 ```go
 $ cat main.go
@@ -109,7 +109,7 @@ func main() {
 }
 ```
 
-运行 `dwarfviewer -file main -webui`，然后搜索main.main并一级一级展开nums相关的DIE定义，作者已经将array相关的重要信息在截图中进行了标注，结合上述文字描述应该不难理解。
+运行 `dwarfviewer -file main -webui`，然后搜索main.main并一级一级展开nums相关的DIE定义，图中已经标注了 array 相关的重要信息，结合上述文字描述应该不难理解。
 
 <img alt="dwarf_desc_array" src="assets/dwarf_desc_array.png" width="720px"/>
 
@@ -152,7 +152,7 @@ func main() {
 }
 ```
 
-注意编译构建的时候仍然关掉内联和其他优化，我们来可视化看下生成的DIE信息，作者已经在途中通过图例进行了标注，结合前面的介绍，也是很容易理解的：
+注意编译构建的时候仍然关掉内联和其他优化，我们来可视化看下生成的DIE信息，图中已经通过图例进行了标注，结合前面的介绍，也是很容易理解的：
 
 <img alt="dwarf_desc_struct" src="assets/dwarf_desc_struct.png" width="720px"/>
 
@@ -167,7 +167,7 @@ func main() {
 
 在我们进行调试时，我们既然能拿到变量在内存中的位置信息，那我们就可以通过PTRACE_PEEKDATA操作读取到对应的数据，要读取多少数据，以及如何解释这些数据，就需要再参考这里变量引用的类型信息。有了数据，有了类型，有反射编程经验的同学，自然就会觉得轻车熟路了，还有啥玩不转的？对吧。
 
-前面给出的demo截图中，眼睛敏锐的读者应该发现问题了，变量地址值显示的更像是乱码？没错，DW_AT_location属性的值是一个byte数组，在dwarfviewer server端回包时会将其先进行base64编码，返回给前端后就直接展示出来了，所以地址值显示为了一个诡异的字符串。那么直接显示这个byte数组可以吗？不行的。这就是接下来要介绍的内容，该byte数组中存储的并不是一个地址值，而是一个位置表达式，是一串地址的计算规则。我们要执行这里的计算规则，才能得到有效地址。我们对dwarfviewer逻辑进行了调整，使得它可以将上述byte数组，转换成可读的位置表达式。
+前面给出的demo截图中，眼睛敏锐的读者应该发现问题了，变量地址值显示的更像是乱码？没错，DW_AT_location属性的值是一个byte数组，在dwarfviewer server端回包时会将其先进行base64编码，返回给前端后就直接展示出来了，所以地址值显示为了一个诡异的字符串。那么直接显示这个byte数组可以吗？不行的。这就是接下来要介绍的内容，该byte数组中存储的并不是一个地址值，而是一个位置表达式，是一串地址的计算规则。我们要执行这里的计算规则，才能得到有效地址。dwarfviewer 可以将上述byte数组，转换成可读的位置表达式。
 
 变量位置demo：下面示例及截图中正常展示了变量的位置信息，在我们的例子中，变量的位置表达式是基于fbreg的寻址规则，这里先不展开，介绍完位置表达式内容之后大家自然会明白。
 
@@ -184,7 +184,7 @@ func main() {
 
 <img alt="dwarf_desc_variable" src="assets/dwarf_desc_variable_location.png" width="720px">
 
-变量作用域demo：我们还需要展示一个情况，就是在不同作用域中定义变量的问题，微调下示例代码，再执行下测试。
+变量作用域demo：我们还需要展示一个情况，就是在不同作用域中定义变量的问题，把示例代码稍作调整：
 
 ```go
 package main
@@ -205,15 +205,16 @@ func main() {
 
 <img alt="dwarf_desc_variable" src="assets/dwarf_desc_variable_scopes.png" width="720px">
 
-### godbgv2 实现：Reader 与标准库的分工（ch8.4.1）
+### godbgv2 设计实现
 
-前面几节讲的是 DWARF 规范如何描述类型。把规范落到代码里，godbgv2 的做法是在标准库 `debug/dwarf` 已经解析出的 DIE 流之上，再实现一层查询和类型建模。本节配套代码在 [hitzhangjie/godbgv2](https://github.com/hitzhangjie/godbgv2) 的 tag `ch8.4.1`，下面的代码片段都取自这个 tag；master 上后续增加的接口在后面的“后续 master 扩展（ch9.2.x）”小节单列。
+前面几节讲的是 DWARF 规范如何描述类型。把规范落到代码里，godbgv2 的做法是在标准库 `debug/dwarf` 已经解析出的 DIE 流之上，再实现一层查询和类型建模。本节代码对应 godbgv2 的 tag `ch8.4.1`。
+
+#### Reader 与 DIE 树
 
 `pkg/dwarf.Reader` 只有一个字段：
 
-`pkg/dwarf/reader.go:15-22`（tag `ch8.4.1`）：
-
 ```go
+// pkg/dwarf/reader.go
 type Reader struct {
 	d *stddwarf.Data
 }
@@ -224,65 +225,16 @@ func NewReader(d *stddwarf.Data) *Reader {
 }
 ```
 
-`stddwarf` 是 `debug/dwarf` 的导入别名（`pkg/dwarf/reader.go:6`）。`Reader` 保存的是 `*stddwarf.Data`，不是 `*stddwarf.Reader`；`Data` 里装着解析后的各个调试节。godbgv2 的 `NewReader` 不负责打开 ELF，也不负责解码 DIE，只是把标准库已经准备好的数据包一层。测试里从 ELF 文件得到 `Data` 的方式很直接：
+`stddwarf` 是 `debug/dwarf` 的导入别名。`Reader` 保存的是 `*stddwarf.Data`，不是 `*stddwarf.Reader`；`Data` 里装着解析后的各个调试节。godbgv2 的 `NewReader` 不负责打开 ELF，也不负责解码 DIE，只是把标准库已经准备好的数据包一层。调用方先用 `elf.Open` 打开目标文件，再由 `f.DWARF()` 得到 `*stddwarf.Data`，最后传给 `NewReader`。
 
-`pkg/dwarf/reader_test.go:9-27`（tag `ch8.4.1`）：
+标准库的 `debug/dwarf.Data` 提供了 `Reader()`，返回一个从 `.debug_info` 顺序读取 DIE 的游标。`CompileUnits` 用这个游标把顶层条目扫一遍，收集 `DW_TAG_compile_unit`。godbgv2 的每个查询都会新建一个标准库 Reader，再用 `Seek` 定位到 CU 或 DIE 的偏移，这样查询之间不会互相影响游标位置。
 
-```go
-// openLoop 打开 loop fixture 的 DWARF 数据
-func openLoop(t *testing.T) (*Reader, func()) {
-	t.Helper()
-	bin := "../../_fixtures/loop"
-	if _, err := exec.LookPath(bin); err != nil {
-		t.Skipf("fixture %s not built, run `make fixtures` first", bin)
-	}
-
-	f, err := elf.Open(bin)
-	if err != nil {
-		t.Fatalf("elf open error: %v", err)
-	}
-	d, err := f.DWARF()
-	if err != nil {
-		f.Close()
-		t.Fatalf("dwarf error: %v", err)
-	}
-	return NewReader(d), func() { f.Close() }
-}
-```
-
-标准库的 `debug/dwarf.Data` 提供了 `Reader()`，返回一个从 `.debug_info` 顺序读取 DIE 的游标。`CompileUnits` 用这个游标把顶层条目扫一遍，收集 `DW_TAG_compile_unit`：
-
-`pkg/dwarf/reader.go:24-41`（tag `ch8.4.1`）：
-
-```go
-// CompileUnits 返回全部编译单元的 DIE 条目
-func (r *Reader) CompileUnits() ([]*stddwarf.Entry, error) {
-	cus := []*stddwarf.Entry{}
-	reader := r.d.Reader()
-	for {
-		entry, err := reader.Next()
-		if err != nil {
-			return nil, err
-		}
-		if entry == nil {
-			break
-		}
-		if entry.Tag == stddwarf.TagCompileUnit {
-			cus = append(cus, entry)
-		}
-	}
-	return cus, nil
-}
-```
-
-godbgv2 的每个查询都会新建一个标准库 Reader，再用 `Seek` 定位到 CU 或 DIE 的偏移，这样查询之间不会互相影响游标位置。职责划分可以概括为：标准库负责调试节的读取和 DIE/属性的二进制解码，`pkg/dwarf.Reader` 负责按名称查找、遍历 DIE 树，以及把 DIE 解释成 godbgv2 自己的类型模型。`pkg/dwarf/doc.go:1-18` 的包注释也说明，`pkg/dwarf` 复用标准库的 DIE 流与属性解码，类型模型等语义层为自研实现。
+职责划分可以概括为：标准库负责调试节的读取和 DIE/属性的二进制解码，`pkg/dwarf.Reader` 负责按名称查找、遍历 DIE 树，以及把 DIE 解释成 godbgv2 自己的类型模型。`pkg/dwarf/doc.go` 的包注释也说明，`pkg/dwarf` 复用标准库的 DIE 流与属性解码，类型模型等语义层为自研实现。
 
 以 `FindType` 为例，它先遍历所有 CU，然后在每个 CU 的 DIE 树里找标签是类型、且 `DW_AT_name` 等于目标名称的条目：
 
-`pkg/dwarf/reader.go:94-118`（tag `ch8.4.1`）：
-
 ```go
-// FindType 按名称查找类型 DIE（ch8.4.1）
+// FindType 按名称查找类型 DIE
 func (r *Reader) FindType(name string) (*stddwarf.Entry, error) {
 	cus, err := r.CompileUnits()
 	if err != nil {
@@ -309,32 +261,13 @@ func (r *Reader) FindType(name string) (*stddwarf.Entry, error) {
 }
 ```
 
-`isTypeTag` 决定哪些标签会被视为类型：
+`isTypeTag` 决定哪些标签会被视为类型，它识别 base、pointer、structure、array、typedef、const、volatile、subroutine、enumeration 这些标签。这里要留意一个边界：`TypeFromDIE` 目前只实现了其中的 base、pointer、structure、array、typedef 五个分支。如果 `FindType` 按名称命中了 const、volatile、subroutine、enumeration 这些标签的 DIE，继续调用 `TypeFromDIE` 会得到 `unsupported type tag`。
 
-`pkg/dwarf/reader.go:184-193`（tag `ch8.4.1`）：
+`FindType` 调用的 `walkEntry` 是 `Reader` 里统一的 DIE 树遍历函数。它从当前游标位置开始深度优先读，靠 `entry.Children` 累加深度，遇到 `Tag==0` 的空条目就减少深度，深度回到 0 时说明当前子树结束，函数返回。这个边界判断让按名字查找限定在当前 CU 的子树里，不会一路读到文件末尾、误匹配到其他 CU 里的同名 DIE。
 
-```go
-// isTypeTag 判断 DIE 标签是否为类型描述
-func isTypeTag(tag stddwarf.Tag) bool {
-	switch tag {
-	case stddwarf.TagBaseType, stddwarf.TagPointerType, stddwarf.TagStructType,
-		stddwarf.TagArrayType, stddwarf.TagTypedef, stddwarf.TagConstType,
-		stddwarf.TagVolatileType, stddwarf.TagSubroutineType, stddwarf.TagEnumerationType:
-		return true
-	}
-	return false
-}
-```
-
-这里要留意一个边界：`isTypeTag` 认出的是 base、pointer、structure、array、typedef、const、volatile、subroutine、enumeration 这些标签，而 `TypeFromDIE` 目前只实现了其中的 base、pointer、structure、array、typedef 五个分支。如果 `FindType` 按名称命中了 const、volatile、subroutine、enumeration 这些标签的 DIE，继续调用 `TypeFromDIE` 会得到 `unsupported type tag`。这是 ch8.4.1 的阶段范围，后面的章节会按调试器的需要再补。
-
-`FindType` 调用的 `walkEntry` 是 `Reader` 里统一的 DIE 树遍历函数（`pkg/dwarf/reader.go:141-182`）。它从当前游标位置开始深度优先读，靠 `entry.Children` 累加深度，遇到 `Tag==0` 的空条目就减少深度，深度回到 0 时说明当前子树结束，函数返回。这个边界判断让按名字查找限定在当前 CU 的子树里，不会一路读到文件末尾、误匹配到其他 CU 里的同名 DIE。
-
-### godbgv2 实现：类型模型与 TypeFromDIE（ch8.4.1）
+#### 类型模型与 TypeFromDIE
 
 godbgv2 的类型模型没有复用标准库的 `debug/dwarf.Type`，而是自己定义一个 `Type` 接口。这样做的原因在 `pkg/dwarf/type.go` 开头的注释里：从 DIE 树解析类型，是理解 DWARF 类型系统的基础。接口只有两个方法：
-
-`pkg/dwarf/type.go:13-18`（tag `ch8.4.1`）：
 
 ```go
 type Type interface {
@@ -345,9 +278,7 @@ type Type interface {
 }
 ```
 
-实现这个接口的是四个具体类型，字段与 DIE 属性的对应关系如下（只列结构体定义，`String`/`Size` 方法从略）：
-
-`pkg/dwarf/type.go:20-26、34-38、46-58、66-71`（tag `ch8.4.1`）：
+实现这个接口的是四个具体类型，字段与 DIE 属性的对应关系如下：
 
 ```go
 // BasicType 基础类型（DW_TAG_base_type）：如 int、byte、string 底层等
@@ -391,14 +322,12 @@ type ArrayType struct {
 - `StructType` 对应 `DW_TAG_structure_type`：`Fields` 里每个 `StructField` 的 `Type` 是字段类型，`ByteOffset` 来自 `DW_AT_data_member_location`。
 - `ArrayType` 对应 `DW_TAG_array_type`：`Type` 是元素类型，`Count` 是元素个数，`ByteSize` 是数组总大小。
 
-`String` 和 `Size` 的实现很直接：`BasicType` 的 `String` 返回类型名、`Size` 返回 `ByteSize`；`PointerType` 的 `String` 返回 `"*"+Type.String()`、`Size` 返回 `ByteSize`；`StructType` 的 `String` 返回 `Name`；`ArrayType` 的 `String` 返回 `[Count]ElemType`。这些方法都在 `pkg/dwarf/type.go:28-79` 内。
+`String` 和 `Size` 的实现很直接：`BasicType` 的 `String` 返回类型名、`Size` 返回 `ByteSize`；`PointerType` 的 `String` 返回 `"*"+Type.String()`、`Size` 返回 `ByteSize`；`StructType` 的 `String` 返回 `Name`；`ArrayType` 的 `String` 返回 `[Count]ElemType`。这些方法都在 `pkg/dwarf/type.go` 内。
 
 真正把 DIE 转成这些对象的是 `TypeFromDIE`：
 
-`pkg/dwarf/type.go:81-159`（tag `ch8.4.1`）：
-
 ```go
-// TypeFromDIE 从类型 DIE 解析教学类型模型（ch8.4.1）。
+// TypeFromDIE 从类型 DIE 解析类型模型。
 //
 // 类型 DIE 之间通过 DW_AT_type 属性引用关联（指向被引用 DIE 在
 // 节中的偏移），解析时需在 DIE 树中按偏移查找被引用条目。
@@ -484,13 +413,11 @@ func (r *Reader) TypeFromDIE(entry *stddwarf.Entry) (Type, error) {
 - `DW_TAG_base_type`：读出名称、位宽、编码、字节数，构造 `BasicType`。
 - `DW_TAG_pointer_type`：先用 `typeOfAttr` 解析 `DW_AT_type` 指向的 DIE，再构造 `PointerType`。
 - `DW_TAG_structure_type`：填好名称和大小，然后新建 Reader，`Seek` 到结构体 DIE 的偏移，用 `walkEntry` 扫描子树里的 `DW_TAG_member`。每个成员的类型也通过 `DW_AT_type` 递归解析，偏移通过 `DW_AT_data_member_location` 读取。字段类型解析失败时直接跳过该字段，函数继续处理其他成员。
-- `DW_TAG_array_type`：先解析 `DW_AT_type` 得到元素类型，再扫描子条目里的 `DW_TAG_subrange_type`，读它的 `DW_AT_count` 作为元素个数。ch8.4.1 只处理 `DW_TAG_subrange_type` 的 `DW_AT_count`，没有处理 `DW_TAG_enumeration_type` 维度，也没有回退到 `DW_AT_upper_bound`。
+- `DW_TAG_array_type`：先解析 `DW_AT_type` 得到元素类型，再扫描子条目里的 `DW_TAG_subrange_type`，读它的 `DW_AT_count` 作为元素个数。目前只处理 `DW_TAG_subrange_type` 的 `DW_AT_count`，没有处理 `DW_TAG_enumeration_type` 维度，也没有回退到 `DW_AT_upper_bound`。
 - `DW_TAG_typedef`：直接返回 `DW_AT_type` 指向的类型，typedef 名本身不进入模型。
 - 其他标签：返回 `unsupported type tag`。
 
 上面这些“解析 `DW_AT_type` 指向的类型”的递归，最终都由 `typeOfAttr` 完成：
-
-`pkg/dwarf/type.go:161-182`（tag `ch8.4.1`）：
 
 ```go
 // TypeOfEntry 解析任意 DIE（变量、函数参数等）的 DW_AT_type 引用类型
@@ -530,159 +457,11 @@ func (r *Reader) typeOfAttr(entry *stddwarf.Entry, attr stddwarf.Attr) (Type, er
 | `TypeOfEntry(entry)` | 变量、参数等 DIE | 解析其 `DW_AT_type` 引用的类型 |
 | `typeOfAttr(entry, attr)` | DIE 和属性 | 按属性里的偏移取出被引用 DIE 并递归解析 |
 
-把数值属性统一成 `int64` 的是 `asInt64`（`pkg/dwarf/type.go:184-200`），它接受 `int64`、`uint64`、`int32`、`int`，属性缺失或其他类型时返回 0。比如 `DW_AT_data_member_location` 在这几个分支里就是按整数偏移读取的。
+把数值属性统一成 `int64` 的是 `asInt64`，它接受 `int64`、`uint64`、`int32`、`int`，属性缺失或其他类型时返回 0。比如 `DW_AT_data_member_location` 在这几个分支里就是按整数偏移读取的。
 
-回到“变量定义”里的场景：`FindVariable`（`pkg/dwarf/reader.go:69-92`）找到局部变量的 DIE 后，`TypeOfEntry` 读取它的 `DW_AT_type`，就得到变量类型。`FindVariable` 只匹配 `DW_TAG_variable`；函数形参是 `DW_TAG_formal_parameter`，但同样可以用 `TypeOfEntry` 解析。测试正是这样验证的：
+回到“变量定义”里的场景：`FindVariable` 找到局部变量的 DIE 后，`TypeOfEntry` 读取它的 `DW_AT_type`，就得到变量类型。`FindVariable` 只匹配 `DW_TAG_variable`；函数形参是 `DW_TAG_formal_parameter`，但同样可以用 `TypeOfEntry` 解析。工程测试以 `loop` fixture 为例，覆盖了按名称找类型、由变量 DIE 解析类型、以及结构体成员解析这三条路径。
 
-`pkg/dwarf/reader_test.go:46-66`（tag `ch8.4.1`）：
-
-```go
-// TestFindVariableAndType 验证能查找局部变量并解析其类型（ch8.4.1）。
-// loop 的 main 中变量 i 为 int（DW_AT_type 引用 base_type "int"）。
-func TestFindVariableAndType(t *testing.T) {
-	r, close := openLoop(t)
-	defer close()
-
-	v, err := r.FindVariable("main.main", "i")
-	if err != nil {
-		t.Fatalf("FindVariable error: %v", err)
-	}
-
-	// 变量 DIE 通过 DW_AT_type 引用其类型
-	typ, err := r.TypeOfEntry(v)
-	if err != nil {
-		t.Fatalf("TypeOfEntry error: %v", err)
-	}
-	bt, ok := typ.(*BasicType)
-	if !ok || bt.Name != "int" {
-		t.Fatalf("expect variable i of type int, got %s (%T)", typ.String(), typ)
-	}
-}
-```
-
-如果已经按名称拿到了类型 DIE，则直接调用 `TypeFromDIE`。`TestFindType`（`pkg/dwarf/reader_test.go:68-89`）先 `FindType("int")`，再解析成 `*BasicType`，并断言 `Name == "int"`、`ByteSize == 8`。`TestStructType`（`pkg/dwarf/reader_test.go:91-119`）则查找 `debug/dwarf.StructField` 这个结构体类型 DIE，检查解析出的 `StructType` 至少有一个字段，并打印每个字段的偏移和类型。三个测试分别覆盖了按名称找类型、按变量 DIE 解析类型、解析结构体成员三条路径。
-
-最后提醒一句：ch8.4.1 的 `TypeFromDIE` 没有环检测，也没有限制只遍历结构体的直接子成员。对于运行时的自引用类型，或内嵌成员自身还带子条目的情况，这套实现需要后续修正；master 上的处理见下一小节。
-
-### godbgv2 实现：后续 master 扩展（ch9.2.x）
-
-ch8.4.1 之后，godbgv2 的 master 又给 `Reader` 补了两个类型相关的接口：`TypeEntries` 和 `StructFieldOffsets`（提交 cffd447，对应 tag `ch9.2.30`），并在 `type.go` 里加了类型环检测和直接成员遍历（提交 5795c6c，对应 `ch9.2.03`）。它们不在 ch8.4.1 tag 里，但实际调试代码会用到，这里一并说明，代码位置都以 master 为准。
-
-`TypeEntries` 返回所有带名字的类型/子程序类型 DIE。与 `FindType` 的区别是它不比对名字，一次把候选类型都收集出来，调用方可以据此列类型或建索引：
-
-`pkg/dwarf/reader.go:153-175`（master）：
-
-```go
-// TypeEntries 返回所有带名字的类型/子程序类型 DIE。
-func (r *Reader) TypeEntries() ([]*stddwarf.Entry, error) {
-	out := []*stddwarf.Entry{}
-	cus, err := r.CompileUnits()
-	if err != nil {
-		return nil, err
-	}
-	for _, cu := range cus {
-		reader := r.d.Reader()
-		reader.Seek(cu.Offset)
-		if err := walkEntry(reader, false, func(e *stddwarf.Entry) bool {
-			if isTypeTag(e.Tag) {
-				if name, _ := e.Val(stddwarf.AttrName).(string); name != "" {
-					out = append(out, e)
-				}
-			}
-			return false
-		}); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-```
-
-它和 `FindType` 共用 `isTypeTag` 过滤。结果没有去重：同一个类型可能在不同 CU 中各有一条 DIE，调用方要自己做去重，例如 master 的 `ListTypes` 就用 `seen` map 去重排序（`pkg/proc/variables.go:797` 起）。
-
-`StructFieldOffsets` 不构造完整的类型模型，只把指定类型的直接成员名映射到字节偏移。注释里说了原因：`TypeFromDIE` 需要递归解析字段类型，遇到自引用类型或函数类型字段就不好处理；而像 goroutine 信息里解析 `runtime._defer`，只需要知道各个字段在结构体里的偏移：
-
-`pkg/dwarf/reader.go:177-227`（master）：
-
-```go
-// StructFieldOffsets resolves a named runtime type (following typedefs)
-// and returns its direct member offsets. Unlike TypeFromDIE this does not
-// model field types, so self-referential types and func-typed members
-// (e.g. runtime._defer.link/fn) still yield usable offsets.
-func (r *Reader) StructFieldOffsets(typeName string) (map[string]uint64, error) {
-	e, err := r.FindType(typeName)
-	if err != nil {
-		return nil, err
-	}
-	reader := r.d.Reader()
-	// Follow DW_TAG_typedef chains (bounded to avoid malformed cycles).
-	for n := 0; n < 8 && e.Tag == stddwarf.TagTypedef; n++ {
-		off, ok := e.Val(stddwarf.AttrType).(stddwarf.Offset)
-		if !ok {
-			break
-		}
-		reader.Seek(off)
-		e, err = reader.Next()
-		if err != nil || e == nil {
-			return nil, fmt.Errorf("resolve typedef %q: %v", typeName, err)
-		}
-	}
-	if e.Tag != stddwarf.TagStructType {
-		return nil, fmt.Errorf("%q is %v, not a struct", typeName, e.Tag)
-	}
-	reader.Seek(e.Offset)
-	if _, err := reader.Next(); err != nil {
-		return nil, err
-	}
-	out := map[string]uint64{}
-	for {
-		m, err := reader.Next()
-		if err != nil {
-			return nil, err
-		}
-		if m == nil || m.Tag == 0 {
-			break
-		}
-		if m.Tag == stddwarf.TagMember {
-			name, _ := m.Val(stddwarf.AttrName).(string)
-			off, _ := m.Val(stddwarf.AttrDataMemberLoc).(int64)
-			if name != "" {
-				out[name] = uint64(off)
-			}
-		}
-		if m.Children {
-			reader.SkipChildren()
-		}
-	}
-	return out, nil
-}
-```
-
-函数先 `FindType` 找到类型 DIE，然后最多跟随 8 层 `DW_TAG_typedef` 找到实际的 `DW_TAG_structure_type`；如果不是结构体就报错。之后 `Seek` 到结构体 DIE、`Next` 跳过结构体自身，逐条读取直接成员，把 `DW_TAG_member` 的非空名字和 `DW_AT_data_member_location` 放进 `map[string]uint64`。读到的每个子条目如果还带子级，都用 `SkipChildren` 跳过，保证只收集直接成员。调用方在 `pkg/proc/goroutines.go:162-169` 用它取 `runtime._defer` 的 `sp`、`pc`、`fn`、`link` 偏移。
-
-master 对 `TypeFromDIE` 的递归也做了两处补强（提交 5795c6c，ch9.2.03）。第一处是环检测：`TypeFromDIE` 现在只是出入口，真正的解析在 `typeFromDIE` 里，用 `seen` 记录当前解析路径上的 DIE 偏移；再次遇到同一个偏移就报 `cyclic type reference`，解析返回时再从 `seen` 中删除。这样“结构体的字段是指针，指针又指回这个结构体”会得到一个错误，而不是无限递归；不同字段引用同一个类型仍然可以正常解析，因为回溯时会删掉路径标记。
-
-`pkg/dwarf/type.go:94-106`（master）：
-
-```go
-func (r *Reader) TypeFromDIE(entry *stddwarf.Entry) (Type, error) {
-	return r.typeFromDIE(entry, map[stddwarf.Offset]bool{})
-}
-
-// typeFromDIE 带环检测的类型解析
-func (r *Reader) typeFromDIE(entry *stddwarf.Entry, seen map[stddwarf.Offset]bool) (Type, error) {
-	if seen[entry.Offset] {
-		return nil, fmt.Errorf("cyclic type reference at %#x (%v)", uint64(entry.Offset), entry.Tag)
-	}
-	// 标记当前解析路径（回溯时删除——同类型被多个兄弟字段
-	// 引用是合法的，只有同一路径上的重复才是环）
-	seen[entry.Offset] = true
-	defer delete(seen, entry.Offset)
-```
-
-第二处是子条目遍历。master 不再用 `walkEntry` 扫描整个结构体子树，而是 `Seek` 后先 `Next` 跳过结构体自身，再循环读取直接子条目，并且在每次读完后 `SkipChildren`（`pkg/dwarf/type.go:132-156`）。数组的 `subrange_type` 遍历也做了同样处理（`pkg/dwarf/type.go:168-181`），避免嵌套条目的成员被误当成当前结构体的成员。这些改动和 `StructFieldOffsets` 的思路一致：要字段偏移时，直接读成员，不要在解析过程中递归展开所有类型。
-
-另外，master 在 `pkg/dwarf/type.go:28-32` 增加了 `DW_ATE_boolean`、`DW_ATE_signed` 两个基础类型编码常量，供后续变量求值时判断基础类型，不改变这里的 DIE 解析流程。
+第9章分析运行时类型和类型图时，会在本节类型模型的基础上继续扩展，处理自引用类型带来的环，并补充运行时需要的类型查询和成员偏移接口；相关实现到对应章节再展开。
 
 ### 了解更多
 
@@ -710,7 +489,6 @@ godbgv2 的实现部分补充了 `pkg/dwarf` 从 DIE 到类型模型的路径：
 - `pkg/dwarf.Reader` 包装标准库的 `debug/dwarf.Data`，标准库负责 DIE 流和属性解码，godbgv2 负责查询、遍历和类型建模；
 - `TypeFromDIE` 按 `Tag` 构造 `BasicType`、`PointerType`、`StructType`、`ArrayType`，`typeOfAttr` 依据 `DW_AT_type` 属性里的 `dwarf.Offset` 取出被引用 DIE 并递归解析；
 - `FindType`、`TypeOfEntry` 和 `TypeFromDIE` 分别对应按名称找类型、按变量/参数 DIE 解析类型、把类型 DIE 转成模型三个入口；
-- master 后续增加的 `TypeEntries`、`StructFieldOffsets`，以及类型环检测和结构体/数组的直接子条目遍历，不在 ch8.4.1 tag 中，阅读时注意版本。
 
 这种灵活的类型描述机制使得DWARF能够精确地表达各种编程语言中的数据类型，并支持调试器正确地访问和显示变量信息。同时通过位置表达式和作用域的描述,也能准确地定位和区分变量。下一节我们将详细介绍下DW_AT_location位置信息是如何设计的。
 
