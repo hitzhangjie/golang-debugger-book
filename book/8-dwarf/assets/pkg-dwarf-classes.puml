@@ -1,0 +1,73 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+
+class "Reader" as Reader {
+  - d *stddwarf.Data
+  + CompileUnits()
+  + FindFunction(name)
+  + FindVariable(fn, name)
+  + FindType(name)
+  + TypeFromDIE(entry)
+  + TypeOfEntry(entry)
+  + Subprograms()
+  + InlinedSubroutines(fn)
+}
+
+interface Type {
+  + String()
+  + Size()
+}
+
+class BasicType
+class PointerType
+class StructType
+class StructField
+class ArrayType
+
+class LineTable {
+  + LineForPC(pc)
+  + LineToPC(file, line)
+  + Rows()
+}
+class LineEntry
+
+class FrameTable {
+  + FDEForPC(pc)
+  + CFAForPC(pc)
+}
+class FDE
+class CfaRule
+
+class Loclist {
+  + EntryFor(addr)
+  + Entries()
+}
+class LoclistEntry
+
+class OpContext {
+  + Eval(expr)
+  + Regs
+  + Mem
+  + CFA
+  + Pieces
+}
+class Piece
+
+Reader ..> Type : parses DIE type
+Type <|.. BasicType
+Type <|.. PointerType
+Type <|.. StructType
+Type <|.. ArrayType
+StructType *-- StructField
+StructField --> Type
+PointerType --> Type
+ArrayType --> Type
+
+LineTable *-- LineEntry
+FrameTable *-- FDE
+FDE --> CfaRule
+Loclist *-- LoclistEntry
+OpContext ..> LoclistEntry : Eval(entry.Expr)
+OpContext *-- Piece
+@enduml

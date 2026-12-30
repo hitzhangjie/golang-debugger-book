@@ -697,7 +697,7 @@ $ go run main.go ../testdata/demo 0x4bcee8
 
 本节介绍了go标准库debug/dwarf的设计以及应用，举了几个读取DWARF数据并解析编译单元、函数定义、变量、行号表信息相关的示例。行号表示例进一步演示了 `file:line -> pc` 的正向查找，以及 `pc -> 所属函数 + 源文件:行号` 的反向查找：函数名来自 `.debug_info` 中覆盖该 PC 的 `DW_TAG_subprogram`（地址范围用 `dw.Ranges` 统一处理），源文件行号来自 `.debug_line` 中覆盖该 PC 的行号表记录。调试器做符号化时统一走标准 DWARF，不使用 Go 私有的 `.gopclntab`；`.debug_frame` 中的 FDE 只负责栈展开。
 
-标准库能读 `.debug_info`、`.debug_line`，但读不了 `.debug_frame`，也没有提供类型、变量、函数这些更高层的查询接口。这正是 8.8 要比较标准库和 delve、并说明 godbgv2 为什么自研的原因，也是第9章实现符号层时要自己补上的部分。如果你对 DIE、Tag、Attribute、行号表这些概念还不熟，可以回到 8.3–8.5 再看一遍。
+标准库能读 `.debug_info`、`.debug_line`，但读不了 `.debug_frame`，也没有提供类型、变量、函数这些更高层的查询接口。这正是 8.8 要说明 godbgv2 `pkg/dwarf` 的分层、职责边界与自研取舍的原因，也是第9章实现符号层时要自己补上的部分。如果你对 DIE、Tag、Attribute、行号表这些概念还不熟，可以回到 8.3–8.5 再看一遍。
 
 ### 参考内容
 
