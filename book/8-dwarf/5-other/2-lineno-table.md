@@ -10,7 +10,7 @@
 
 **行号表记录可执行程序中机器指令地址与源文件位置之间的映射关系**，源码级调试直接依赖这张表。每个编译单元都有自己的行号信息，存放在目标文件的 **.[z]debug_line** section 中。`.debug_info` 里编译单元 DIE 的 `DW_AT_stmt_list` 给出这段信息在 `.debug_line` 中的偏移（DWARF v4 规范 3.1.1 节）。
 
-本节的讲法分两层：前半部分按 DWARF v4 规范和附录 D.5 的例子讲清行号表、行号程序与状态机；后半部分对照 godbgv2 的 `pkg/dwarf/line.go`，看这些概念在自研解析器里如何落地。规范以 v4 为例，代码则按目标文件中的 `version` 字段兼容 v2–v5。
+本节的讲法分两层：前半部分按 DWARF v4 规范和附录 D.5 的例子讲清行号表、行号程序与状态机；后半部分对照 godbgv2 的 `pkg/dwarf/line.go`，看这些概念在解析器里如何落地。规范以 v4 为例，代码则按目标文件中的 `version` 字段兼容 v2–v5。
 
 ### 存储结构
 
@@ -25,16 +25,16 @@
 - **Stmt**：这一列表示当前指令地址是不是建议在对应源代码语句上下断点的位置。DWARF v2 把它定义为语句的起始指令；DWARF v4 改为建议的断点位置。建议断点用来代表一行、一条语句，或者语句中语义上可以分开的一部分。
 - **Block**：这一列表示当前指令是不是基本块的第一条指令。基本块是一段连续的指令，只有第一条可以作为跳转目标，只有最后一条可以转移控制。
 - **End**：这一列表示当前地址是不是一段连续指令结束之后的第一个字节。它为真时，同一行里的其他列没有意义。
-- **Prolog**：这一列表示当前地址是不是函数入口断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
-- **Epilog**：这一列表示当前地址是不是函数退出断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
-- **ISA**：这一列表示当前指令使用的指令集。0 表示该体系结构的默认指令集。DWARF v2 的行号表里没有这一列，本节按 v4 保留它。
+- **Prolog**：这一列表示当前地址是不是函数入口断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 说明它。
+- **Epilog**：这一列表示当前地址是不是函数退出断点应该停下的位置。DWARF v2 的行号表里没有这一列，本节按 v4 说明它。
+- **ISA**：这一列表示当前指令使用的指令集。0 表示该体系结构的默认指令集。DWARF v2 的行号表里没有这一列，本节按 v4 说明它。
 - **discriminator**：这一列用来区分同一源文件、同一行、同一列上的多个块；该位置只有一个块时，值为 0。DWARF v4 起才有这一列，上图没有画出。
 
 行号表建立的是机器指令地址与源代码位置之间的双向映射关系。调试器要在某行源码处设置断点时，可以查询行号表，找到对应的指令地址；程序停在某个 PC 时，也可以根据当前指令地址反查对应的源码位置。
 
 ### 数据压缩
 
-程序中的指令数量很大。若在行号表中为每条指令都单独保留一行来存放映射关系，行号表的体积就会非常大。DWARF v4 使用两种办法来缩小这张表（详见 DWARF v4 6.2 节）。
+程序中的指令数量很大。若在行号表中为每条指令都单独存一行来存放映射关系，行号表的体积就会非常大。DWARF v4 使用两种办法来缩小这张表（详见 DWARF v4 6.2 节）。
 
 第一种办法是删掉重复的行。v2 比较的列是 `file`、`line`、`column`。与紧挨着的前一行相比，这些列都相同的行被删掉；被删掉的行不会是源码语句的起始（6.2）。一条源码语句若对应多条机器指令，而这些指令的文件、行、列又相同，行号表里就只留下语句起始那一行。v4 才把 `discriminator` 加入这组比较。
 
@@ -255,7 +255,7 @@ opcode = (2 - 1) + (15 * 3) + 10 = 56 = 0x38
 
 <img alt="dwarfviewer linetable view" src="assets/dwarfviewer_linetable_view.png" width="640px" />
 
-标准库把解析封装好了；godbgv2 走了另一条路：它保留标准库读取节数据和 DIE 流的能力，但 `.debug_line` 的行号程序由 `pkg/dwarf/line.go` 自己执行，产出的 `LineTable` 直接服务后续的断点、单步和源码列表。下面先看通用查询逻辑，再看 godbgv2 的实现。
+标准库把解析封装好了；godbgv2 走了另一条路：它沿用标准库读取节数据和 DIE 流的能力，但 `.debug_line` 的行号程序由 `pkg/dwarf/line.go` 自己执行，产出的 `LineTable` 直接服务后续的断点、单步和源码列表。下面先看常见查询思路，再进入 godbgv2 的实现。
 
 #### 查询行号程序
 
@@ -275,15 +275,11 @@ opcode = (2 - 1) + (15 * 3) + 10 = 56 = 0x38
 - 查表 `entry.PC<=$PC && nextEntry.PC>$PC`，找到对应记录行，得到其file, line, col信息
 - 结束
 
-### godbgv2 实现：数据结构与多单元解析
+### godbgv2 设计实现
 
-godbgv2 把行号表解析放在 `pkg/dwarf/line.go`，对外入口是 `ParseLine(data []byte, addrSize int) (*LineTable, error)`，查询接口是 `LineForPC`、`Rows`，以及后续加入的 `LineToPC`。和前面规范里的“矩阵”相比，这份教学实现只把 `File`、`Line`、`Address` 三列落成 `LineEntry`；其余列在状态机里保留为寄存器，但不随行记录输出。
+godbgv2 把行号表解析放在 `pkg/dwarf/line.go`，对外入口是 `ParseLine(data []byte, addrSize int) (*LineTable, error)`，查询接口是 `LineForPC`、`Rows` 和 `LineToPC`。解析分两步：先读行号程序头，再让状态机执行字节码，把需要记录的位置写成 `LineEntry`。与前面规范里的“矩阵”相比，`LineEntry` 只保存 `File`、`Line`、`Address` 三列；其余列在状态机里仍有对应的寄存器，但不随行记录输出。下面按数据结构、程序头、状态机和查询四部分来看这份实现。
 
-> 版本说明：本节的解析实现对应 godbgv2 的 tag `ch8.5.2`。`LineToPC` 是后续 ch9.2.12 才追加的；该 tag 快照的 `pkg/dwarf/line_test.go` 已经在 `TestParseLineV5` 中调用了 `LineToPC`，但同一 tag 的 `pkg/dwarf/line.go` 还没有这个方法，所以只检出该 tag 时这个测试无法独立编译。本文统一按当前 master 的实现引用代码和行号，`LineToPC` 也来自当前 master；从 tag 到 master 还多了 `strings` import，且 `LineToPC` 插在 `Rows` 之后，因此 `LineToPC` 之前 master 行号比 tag 大 1，之后大 11 行。
-
-执行阶段使用 `lineProgram`：它把头部参数（`minInstLength`、`lineBase`、`lineRange`、`defaultIsStmt`、`opcodeBase`、`stdOpLen`、`directories`、`files`）和状态机寄存器（`address`、`opIndex`、`file`、`line`、`column`、`isStmt`、`basicBlock`、`endSequence`、`prologueEnd`、`epilogueBeg`、`isa`、`discriminator`）放在同一个结构里，再用 `rows` 累积输出。这些字段名和前面规范里的寄存器一一对应。
-
-#### 行记录与表结构
+#### 数据结构与多单元解析
 
 `LineEntry` 保存一条行记录，`LineTable` 只包住 `rows` 切片；`LineForPC` 和 `Rows` 直接操作这个切片（`pkg/dwarf/line.go:21-46`）：
 
@@ -316,11 +312,9 @@ func (lt *LineTable) Rows() []LineEntry {
 }
 ```
 
-`LineForPC` 从后向前找第一条 `Address <= pc` 的记录，返回它的 `File` 和 `Line`。它没有逐条判断 `pc` 是否落在下一条记录的地址之前，而是依赖 `rows` 已经按地址升序：不满足条件的第一条就是地址不超过 `pc` 的最近一条。因此后文的 `ParseLine` 在返回前会全局排序。若 `pc` 比第一条记录的地址还小，返回错误。
+`LineForPC` 从后向前找第一条 `Address <= pc` 的记录，返回它的 `File` 和 `Line`。它没有逐条判断 `pc` 是否落在下一条记录的地址之前，而是依赖 `rows` 已经按地址升序：不满足条件的第一条就是地址不超过 `pc` 的最近一条。因此 `ParseLine` 在返回前会全局排序。若 `pc` 比第一条记录的地址还小，返回错误。
 
 `Rows()` 直接返回内部切片，不做复制。调用方如果要在原切片上排序或修改，应当先自行复制一份。`pkg/proc/source_step.go` 在按地址重新排序前就用了 `append([]godbgdwarf.LineEntry{}, lt.Rows()...)` 做拷贝。
-
-#### `ParseLine` 与多个行号程序单元
 
 `ParseLine` 先把 `.debug_line` 切成若干行号程序单元，再把每个单元交给 `parseUnit` 执行（`pkg/dwarf/line.go:103-142`）：
 
@@ -367,208 +361,68 @@ func (lt *LineTable) parseUnit(unit []byte, addrSize int) error {
 }
 ```
 
-每个单元以 4 字节 `unit_length` 开头，长度不包含字段自身；按该长度切出 `unit` 后，后面的数据继续解析。`parseUnit` 为每个单元新建一个 `lineProgram`，这样头部参数、状态机寄存器和输出行都按单元隔离：先 `parseHeader`，再 `run`，最后把该单元的 `p.rows` 追加到总表。一个编译单元可以生成一个行号程序单元，`.debug_line` 里因此会有多个单元。测试 `TestParseLineMultiUnit` 用 loop2 fixture 解析后遍历 `lt.Rows()` 收集文件名，确认能读到 `loop2/main.go`，就是在验证这条多单元路径。
+每个单元以 4 字节 `unit_length` 开头，长度不包含字段自身；按该长度切出 `unit` 后，后面的数据继续解析。`parseUnit` 为每个单元新建一个 `lineProgram`，这样头部参数、状态机寄存器和输出行都按单元隔离：先 `parseHeader`，再 `run`，最后把该单元的 `p.rows` 追加到总表。一个编译单元可以生成一个行号程序单元，`.debug_line` 里因此会有多个单元。
 
-所有单元都解析完以后，`ParseLine` 才对 `lt.rows` 做一次全局的 `sort.Slice`。编译单元的排列顺序不保证地址升序，只有排序后，前面 `LineForPC` 的“从后往前找 `Address <= pc`”才成立。这里的 `unit_length` 按 32 位格式读取 4 字节，代码没有处理 64 位 DWARF 的 12 字节 initial length。
+所有单元都解析完以后，`ParseLine` 才对 `lt.rows` 做一次全局的 `sort.Slice`。编译单元的排列顺序不保证地址升序，只有排序后，前面 `LineForPC` 的“从后往前找 `Address <= pc`”才成立。
 
-### godbgv2 实现：程序头解析与 v2–v5 兼容
+#### 程序头解析与 v2–v5 兼容
 
-#### 头部字段与版本分支
-
-`parseHeader` 用一组闭包从 `p.data` 读取 `u16`、`u32`、`byte`、ULEB 和以 NUL 结尾的字符串，再按 DWARF v4 的头部顺序读字段。开头先读 `version`，同时决定后面是否读 v4 的 `max_ops_per_inst`、是否读 v5 的 `address_size`/`segment_selector_size`、目录表和文件表采用哪种编码（`pkg/dwarf/line.go:193-245`，省略部分字段读取和错误检查）：
+`parseHeader` 用一组闭包从 `p.data` 读取 `u16`、`u32`、`byte`、ULEB 和以 NUL 结尾的字符串。它先读 `version`，再按版本决定后面读哪些字段、目录表和文件表用哪套编码（`pkg/dwarf/line.go:145-324`，以下节选省略了错误检查与若干字段读取）：
 
 ```go
 version, err := readU16()
 if err != nil {
 	return err
 }
-// 注：go 链接器生成的 .debug_line 为 v2 格式（即使整体 DWARF
-// 版本为 v4）；go1.25 起整体 DWARF 升级到 v5，.debug_line 也
-// 随之变为 v5 格式，两种都要支持。
 if version < 2 || version > 5 {
 	return fmt.Errorf("unsupported line table version %d (v2-v5 supported)", version)
 }
 p.version = version
 
 if version >= 5 {
-	// DWARF v5 §6.2.4.1：版本号之后是 address_size 与
-	// segment_selector_size，然后才是 header_length
+	// DWARF v5 在版本号之后、header_length 之前读 address_size
+	// 与 segment_selector_size
 	p.addrSize, err = readByte()
-	if err != nil {
-		return err
-	}
+	...
 	segSelSize, err := readByte()
-	if err != nil {
-		return err
-	}
+	...
 	if segSelSize != 0 {
 		return fmt.Errorf("segmented line table not supported")
 	}
 }
 
-if _, err := readU32(); err != nil { // header_length（教学版未使用）
+if _, err := readU32(); err != nil { // header_length，当前只需跳过
 	return err
 }
 
 p.minInstLength, err = readByte()
-if err != nil {
-	return err
-}
+...
 if version >= 4 {
-	if _, err = readByte(); err != nil { // max_ops_per_inst（v4+）
+	if _, err = readByte(); err != nil { // max_ops_per_inst（v4+），当前暂未使用
 		return err
 	}
 }
 ...
 p.lineBase, err = readByte()
-if err != nil {
-	return err
-}
+...
 if p.lineBase > 127 {
 	p.lineBase -= 256
 }
 ```
 
-这段代码里有几处和规范直接对应：
+这段代码有几处和规范直接对应：
 
-- `version` 是 `u16`，代码接受 2–5。tag `ch8.5.2` 的提交说明只写了 v2/v3/v4，但实际代码已经处理 v5，并且有 v5 测试；读这份实现时以代码为准。
-- v2、v3 的头部在 `header_length` 之后没有 `max_ops_per_inst`；代码只在 `version >= 4` 时读取这一字节。
-- v4 多出 `max_ops_per_inst`，代码读了它，但没有拿它参与地址计算（原因见下一节）。
-- v5 在 `version` 之后、`header_length` 之前多了 `address_size` 和 `segment_selector_size`；本实现遇到非零 `segment_selector_size` 直接报错，不支持分段行号表。此时 `p.addrSize` 使用头里的 `address_size`，覆盖调用 `ParseLine` 时传入的值。
-- `header_length` 读取后丢弃；`stdOpLen` 也读入数组，但后面 `standardOp` 不靠它跳过未知操作码。这些都是教学版的简化。
+- `version` 是 `u16`，代码接受 2–5。v2、v3 的头部在 `header_length` 之后没有 `max_ops_per_inst`；代码只在 `version >= 4` 时读取这一字节。
+- v4 多出 `max_ops_per_inst`，代码读了它，但没有拿它参与地址计算（原因见状态机一节）。
+- v5 在 `version` 之后、`header_length` 之前多了 `address_size` 和 `segment_selector_size`；实现遇到非零 `segment_selector_size` 直接报错，不支持分段行号表。此时 `p.addrSize` 使用头里的 `address_size`，覆盖调用 `ParseLine` 时传入的值。
+- `header_length` 读取后跳过；`stdOpLen` 读入每个标准操作码的操作数个数，但当前分派不靠它跳过未知操作码。
 - `line_base` 在文件里是 `sbyte`，代码按 `byte` 读入后，用 `> 127` 判断再减 256 还原成负数。
 
 随后状态机按版本设置初值：`address = 0`、`opIndex = 0`、`line = 1`、`column = 0`、`isStmt = defaultIsStmt`、`basicBlock = false`、`endSequence = false`；`file` 在 v2–v4 从 1 开始，在 v5 从 0 开始。这个差异会在文件表解析和 `emitRow` 中反复出现。
 
-#### 目录表和文件表：v2–v4 与 v5
+v2–v4 的目录表、文件表是固定顺序的字段序列。目录表是一串以空字符串结尾的路径；文件表的每一项是 `name` 字符串加三个 ULEB 字段 `dir_index`、`mod_time`、`size`，最后也以空字符串结尾。代码只保存文件名和目录索引，修改时间与文件大小读出后丢弃。v2–v4 的文件号从 1 开始，0 号不指代文件；目录索引 0 表示编译目录，不写入目录表，目录表的第一项对应索引 1。`emitRow` 里做 `fidx--`、`didx--` 就是这一约定。
 
-v2–v4 的目录表、文件表是固定顺序的字段序列。目录表是一串以空字符串结尾的路径；文件表的每一项是 `name` 字符串加三个 ULEB 字段 `dir_index`、`mod_time`、`size`，最后也以空字符串结尾（`pkg/dwarf/line.go:263-305`）：
-
-```go
-if version >= 5 {
-	p.data = d // v5 表经 p.data 解析
-	if err := p.parseV5Tables(); err != nil {
-		return err
-	}
-} else {
-	// v2-4 目录表：以空字符串结尾的字符串列表
-	for {
-		dir, err := readString()
-		if err != nil {
-			return err
-		}
-		if dir == "" {
-			break
-		}
-		p.directories = append(p.directories, dir)
-	}
-
-	// v2-4 文件表：name + dir_index(uleb) + mod_time(uleb) + size(uleb)
-	for {
-		name, err := readString()
-		if err != nil {
-			return err
-		}
-		if name == "" {
-			break
-		}
-		dir, err := readULEB()
-		if err != nil {
-			return err
-		}
-		if _, err = readULEB(); err != nil { // mod_time
-			return err
-		}
-		if _, err = readULEB(); err != nil { // size
-			return err
-		}
-		p.files = append(p.files, fileEntry{name, dir})
-	}
-	p.data = d // v2-4 表经闭包消费，同步读取位置
-}
-```
-
-`fileEntry` 只留 `name` 和 `dir`，修改时间与文件大小读出来后丢弃。v2–v4 的文件号从 1 开始，0 号保留；目录索引 0 表示编译目录，不写入目录表，目录表的第一项对应索引 1。`emitRow` 里做 `fidx--`、`didx--` 就是这一约定。
-
-v5 的目录表、文件表改由“格式描述符”定义列结构：先给出列数，再给出每个列的 `(content_type, form)`，然后是记录数和按该结构排列的字段。`parseV5Tables` 用两个回调分别消费目录表和文件表（`pkg/dwarf/line.go:363-394`）：
-
-```go
-func (p *lineProgram) parseV5Tables() error {
-	// 目录表：每条记录只有一个 path 列
-	if err := p.parseV5Table(func(fields []v5Field) {
-		for _, f := range fields {
-			if f.contentType == dwLNCtPath {
-				p.directories = append(p.directories, f.str)
-			}
-		}
-	}); err != nil {
-		return err
-	}
-
-	// 文件表：每条记录有 name（path）与 dir 两列
-	if err := p.parseV5Table(func(fields []v5Field) {
-		fe := fileEntry{dir: -1}
-		for _, f := range fields {
-			switch f.contentType {
-			case dwLNCtPath:
-				fe.name = f.str
-			case dwLNCtDirectoryIndex:
-				fe.dir = int(f.num)
-			}
-		}
-		if fe.dir < 0 {
-			fe.dir = 0
-		}
-		p.files = append(p.files, fe)
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-```
-
-真正按描述符解码字段的是 `parseV5Table`（`pkg/dwarf/line.go:398-472`，省略错误处理和具体读取代码）：
-
-```go
-func (p *lineProgram) parseV5Table(consume func([]v5Field)) error {
-	// 格式描述符：count + (content_type, form) 对
-	nFormats, err := readULEB(&p.data)
-	...
-	formats := make([]v5Format, int(nFormats))
-	for i := range formats {
-		ct, err := readULEB(&p.data)
-		...
-		form, err := readULEB(&p.data)
-		...
-		formats[i] = v5Format{contentType: int(ct), form: int(form)}
-	}
-
-	// 记录数 + 按格式描述符逐条解析
-	nEntries, err := readULEB(&p.data)
-	...
-	for i := uint64(0); i < nEntries; i++ {
-		fields := make([]v5Field, 0, len(formats))
-		for _, f := range formats {
-			...
-			switch f.form {
-			case dwFormString:
-				...
-			case dwFormUdata:
-				...
-			case dwFormData1, dwFormData2, dwFormData4, dwFormData8:
-				...
-			default:
-				return fmt.Errorf("unsupported DW_FORM %#x in v5 line table", f.form)
-			}
-			fields = append(fields, fld)
-		}
-		consume(fields)
-	}
-	return nil
-}
-```
-
-实现支持的内容类型有 `DW_LNCT_path`、`DW_LNCT_directory_index`、`DW_LNCT_timestamp`、`DW_LNCT_size`，属性形式支持 `DW_FORM_string`、`DW_FORM_udata` 和 `DW_FORM_data1/2/4/8`。目录表回调只收集路径；文件表回调只收集路径和目录索引，时间戳、大小等列虽然读出来，但随后丢弃。遇到不认识的 `DW_FORM` 会报错，不支持段选择子。因此，这里的“支持 v5”是指支持本文件列出的表结构和字段形式，并不是完整的 v5 行号表实现。
+v5 的目录表、文件表改由“格式描述符”定义列结构：先给出列数，再给出每个列的 `(content_type, form)`，然后是记录数和按该结构排列的字段。`parseV5Table` 按描述符逐字段解码，`parseV5Tables` 用两个回调分别消费目录表和文件表：目录表只收集 `DW_LNCT_path`；文件表收集 `DW_LNCT_path` 与 `DW_LNCT_directory_index`，没有目录索引时记为 0。时间戳、大小等列虽然读出来，随后丢弃。当前支持的属性形式有 `DW_FORM_string`、`DW_FORM_udata`、`DW_FORM_data1/2/4/8`，遇到不认识的 `DW_FORM` 报错。因此这里的“支持 v5”是指支持这些表结构和字段形式，并不是完整的 v5 行号表实现。
 
 版本差异可以归纳成下表：
 
@@ -579,17 +433,11 @@ func (p *lineProgram) parseV5Table(consume func([]v5Field)) error {
 | 4 | 多读一个 `max_ops_per_inst`（读取后忽略） | 同 v2 | 1 |
 | 5 | 多读 `address_size`、`segment_selector_size`，再读 `header_length`；目录/文件表改为格式描述符 | 路径+目录索引，文件号与目录索引均 0 基 | 0 |
 
-#### Go 实际生成的行号表版本
+Go 链接器生成的 `.debug_line` 长期是 v2 格式，即使 `.debug_info` 的整体 DWARF 版本是 v4；Go 1.25 起整体 DWARF 升级到 v5，`.debug_line` 才随之变为 v5，所以两种格式都要处理。这个区别很重要：`version` 是行号程序头里的版本，`.debug_info` 单元头里的 DWARF 版本是另一个字段，二者不是一回事。
 
-tag `ch8.5.2` 的提交说明强调 Go 链接器实际生成 v2 格式。代码注释给出了原因：即使 `.debug_info` 的整体 DWARF 版本是 v4，Go 链接器生成的 `.debug_line` 仍是 v2；Go 1.25 起整体 DWARF 升级到 v5，`.debug_line` 才随之变为 v5，所以两种格式都要处理。这个区别很重要：`version` 是行号程序头里的版本，`.debug_info` 单元头里的 DWARF 版本是另一个字段，二者不是一回事。
+#### 状态机执行与行记录
 
-本仓库的 `Makefile` 用 `GOTOOLCHAIN=go1.24.13` 构建 fixture，`scripts/build-fixtures.sh` 以 `-ldflags=-compressdwarf=false` 生成未压缩的 DWARF。对现有 `_fixtures/loop` 执行 `readelf --debug-dump=rawline`，能看到 `.debug_line` 的 `DWARF Version` 是 2；测试 `TestParseLineTable` 就是解析这份节数据。而 `TestParseLineV5` 则手工拼出一个 v5 单元来覆盖 v5 分支。两条路径合起来，正好对应代码里“v2 真实场景 + v5 手工测试”的现状。
-
-### godbgv2 实现：状态机执行、行记录与查询
-
-#### 三类操作码的分派
-
-`run` 先取一个字节，按操作码的范围分派：0 是扩展操作码，1 到 `opcodeBase - 1` 是标准操作码，其余是特殊操作码（`pkg/dwarf/line.go:475-514`）：
+`run` 每轮取一个字节，按操作码的范围分派：0 是扩展操作码，1 到 `opcodeBase - 1` 是标准操作码，其余是特殊操作码（`pkg/dwarf/line.go:475-514`）：
 
 ```go
 func (p *lineProgram) run() error {
@@ -634,107 +482,13 @@ func (p *lineProgram) run() error {
 }
 ```
 
-特殊操作码的分支就是前面解码公式的代码版：先减 `opcodeBase` 得到 `adj`，用 `adj / lineRange` 作 operation advance、`lineBase + adj % lineRange` 作行号增量，更新 `address` 和 `line`，调用 `emitRow()`，再把 `basicBlock` 清零。它没有维护 `opIndex`，也没有使用 `max_ops_per_inst`；`opIndex` 只在头部初始化和 sequence 复位时被置为 0。这相当于只实现了 VLIW 之外 `maximum_operations_per_instruction = 1` 的情形，正好覆盖本书讨论的 amd64/ELF 目标。
+特殊操作码的分支就是前面解码公式的代码版：先减 `opcodeBase` 得到 `adj`，用 `adj / lineRange` 作 operation advance、`lineBase + adj % lineRange` 作行号增量，更新 `address` 和 `line`，调用 `emitRow()`，再把 `basicBlock` 清零。它没有维护 `opIndex`，也没有使用 `max_ops_per_inst`；`opIndex` 只在头部初始化和 sequence 复位时被置为 0。这相当于按 `maximum_operations_per_instruction = 1` 处理，覆盖本书讨论的 amd64/ELF 目标。
 
-`end_sequence` 的处理分两处：`extendedOp` 中把 `endSequence` 置真并输出结束行，回到 `run` 后检测到该标志，立刻按版本把 `file` 重置为 1 或 0，并恢复 `address`、`line`、`column`、`isStmt`、`basicBlock` 等初值。下一条 sequence 从新状态开始。
+扩展操作码由 `extendedOp` 处理（`pkg/dwarf/line.go:517-558`）：先读 ULEB 形式的长度，切出等长的负载，负载第一个字节是扩展操作码编号。`DW_LNE_end_sequence` 把 `endSequence` 置真并输出结束行；`DW_LNE_set_address` 按 `addrSize` 读小端地址；`DW_LNE_define_file` 当前不处理；`DW_LNE_set_discriminator` 读一个 ULEB 存入 `discriminator`；其他编号报错。这个 `length` 只计后面的负载，不计开头的 0，也不计长度字段自身，与规范一致。
 
-#### 扩展操作码
+`end_sequence` 的处理分两处：`extendedOp` 把 `endSequence` 置真并输出结束行，回到 `run` 后检测到该标志，立刻按版本把 `file` 重置为 1 或 0，并恢复 `address`、`line`、`column`、`isStmt`、`basicBlock` 等初值。下一条 sequence 从新状态开始。
 
-`extendedOp` 先读 ULEB 形式的长度，再切出负载，负载第一个字节是扩展操作码编号（`pkg/dwarf/line.go:517-558`）：
-
-```go
-func (p *lineProgram) extendedOp() error {
-	length, err := readULEB(&p.data)
-	if err != nil {
-		return err
-	}
-	if len(p.data) < int(length) {
-		return fmt.Errorf("truncated extended op")
-	}
-	payload := p.data[:length]
-	p.data = p.data[length:]
-
-	if len(payload) == 0 {
-		return fmt.Errorf("empty extended op")
-	}
-	switch payload[0] {
-	case 1: // DW_LNE_end_sequence
-		p.endSequence = true
-		p.emitRow()
-
-	case 2: // DW_LNE_set_address
-		if len(payload) < 1+p.addrSize {
-			return fmt.Errorf("truncated DW_LNE_set_address")
-		}
-		p.address = readUintLE(payload[1 : 1+p.addrSize])
-
-	case 3: // DW_LNE_define_file（教学版忽略）
-	case 4: // DW_LNE_set_discriminator
-		if len(payload) < 2 {
-			return fmt.Errorf("truncated DW_LNE_set_discriminator")
-		}
-		b := payload[1:]
-		v, err := readULEB(&b)
-		if err != nil {
-			return err
-		}
-		p.discriminator = int(v)
-
-	default:
-		return fmt.Errorf("unsupported DW_LNE opcode %d", payload[0])
-	}
-	return nil
-}
-```
-
-四个扩展操作码分别对应：`DW_LNE_end_sequence` 结束当前 sequence；`DW_LNE_set_address` 按 `addrSize` 读取小端地址；`DW_LNE_define_file` 被显式忽略；`DW_LNE_set_discriminator` 读取一个 ULEB 存入 `discriminator`。不认识的扩展操作码直接报错。这个 `length` 不计入开头的 0，也不计入长度字段自身，只计后面的负载，这和规范一致。
-
-#### 标准操作码
-
-`standardOp` 是一个按操作码编号分派的 `switch`（`pkg/dwarf/line.go:561-626`，省略部分 case）：
-
-```go
-func (p *lineProgram) standardOp(op byte) error {
-	switch op {
-	case 1: // DW_LNS_copy
-		p.emitRow()
-		p.basicBlock = false
-
-	case 2: // DW_LNS_advance_pc
-		v, err := readULEB(&p.data)
-		if err != nil {
-			return err
-		}
-		p.address += v * uint64(p.minInstLength)
-
-	case 3: // DW_LNS_advance_line
-		v, err := readSLEB(&p.data)
-		if err != nil {
-			return err
-		}
-		p.line += int(v)
-
-	// …… case 4–7、10–12 省略
-
-	case 8: // DW_LNS_const_add_pc
-		adj := 255 - p.opcodeBase
-		p.address += uint64(adj/p.lineRange) * uint64(p.minInstLength)
-
-	case 9: // DW_LNS_fixed_advance_pc
-		if len(p.data) < 2 {
-			return fmt.Errorf("truncated DW_LNS_fixed_advance_pc")
-		}
-		p.address += uint64(binary.LittleEndian.Uint16(p.data))
-		p.data = p.data[2:]
-
-	default:
-		return fmt.Errorf("unsupported DW_LNS opcode %d", op)
-	}
-	return nil
-}
-```
-
-把 12 个标准操作码列出来，可以看到它们各自改动哪些寄存器：
+标准操作码由 `standardOp` 按编号分派（`pkg/dwarf/line.go:561-626`）。12 个标准操作码对寄存器的改动如下，与规范 6.2.5.2 的动作对应：
 
 | 操作码 | 代码中的动作 |
 | --- | --- |
@@ -751,19 +505,17 @@ func (p *lineProgram) standardOp(op byte) error {
 | `DW_LNS_set_epilogue_begin` | `epilogueBeg = true` |
 | `DW_LNS_set_isa` | 读 ULEB，设置 `isa` |
 
-未知标准操作码同样返回错误。程序头里的 `stdOpLen` 虽然读出来了，但这里没有用它来跳过不认识的标准操作码；遇到不认识的操作码，状态机直接失败。
-
-#### 行记录的生成
+未知标准操作码返回错误；程序头里的 `stdOpLen` 当前没有用于跳过未知操作码。
 
 `emitRow` 把当前状态机寄存器转成一条 `LineEntry`（`pkg/dwarf/line.go:629-661`）：
 
 ```go
-// emitRow 输出当前状态机寄存器为一行记录（v1 教学版：仅 is_stmt 行）
+// emitRow 输出当前状态机寄存器为一行记录
 func (p *lineProgram) emitRow() {
 	if !p.isStmt {
 		return
 	}
-	// 文件号 → 文件表索引：v2-4 文件号 1 基（0 号保留），v5 为 0 基
+	// 文件号 → 文件表索引：v2-4 文件号 1 基（0 号不指代文件），v5 为 0 基
 	fidx := p.file
 	if p.version < 5 {
 		fidx--
@@ -773,7 +525,7 @@ func (p *lineProgram) emitRow() {
 	}
 	f := p.files[fidx]
 	path := f.name
-	// 目录索引：v2-4 为 1 基（0 表示编译目录，教学版输出裸文件名），
+	// 目录索引：v2-4 为 1 基（0 表示编译目录，输出裸文件名），
 	// v5 为 0 基
 	didx := f.dir
 	if p.version < 5 {
@@ -784,7 +536,7 @@ func (p *lineProgram) emitRow() {
 	if didx >= 0 && didx < len(p.directories) && p.directories[didx] != "" && p.directories[didx] != "." {
 		path = p.directories[didx] + "/" + f.name
 	}
-	// 同地址的多行记录保留最后一条（源代码中同一条指令对应
+	// 同地址的多行记录取最后一条（源代码中同一条指令对应
 	// 多行语句时，以最后一条为准）
 	if n := len(p.rows); n > 0 && p.rows[n-1].Address == p.address {
 		p.rows[n-1] = LineEntry{File: path, Line: p.line, Address: p.address}
@@ -796,32 +548,19 @@ func (p *lineProgram) emitRow() {
 
 这里有几个和规范相关的细节：
 
-- 只有 `is_stmt` 为真的记录才会写入。`emitRow` 一开头就检查 `p.isStmt`，非语句行直接丢弃；注释标明这是“v1 教学版”的口径。
+- 只有 `is_stmt` 为真的记录才会写入。`emitRow` 一开头就检查 `p.isStmt`，非语句行直接丢弃。
 - 文件号到文件表索引按版本换算：v2–v4 是 1 基，要减 1；v5 是 0 基，直接用。越界时不报错，直接不输出。
 - 路径由目录表和文件名拼接。目录索引同样按版本换算：v2–v4 减 1，v5 不减。v5 目录表 0 号通常是 `"."`（编译目录），代码特判成只输出裸文件名，与 v2–v4 的形态对齐。目录字符串为空或 `"."` 时也不拼接。
 - 同一地址已经有一条记录时，用新记录覆盖旧记录，而不是追加。这实现了“同一条指令对应多行语句时以最后一条为准”的约定。
 
-#### 教学版的取舍
+#### 查询接口
 
-把这份实现和前面 DWARF v4 的规范逐条对照，可以看到它有意省略了不少列和动作：
+`LineForPC` 和 `Rows` 的代码已在前面的数据结构给出。`LineForPC` 的语义是“地址不超过 pc 的最近一条行记录”，它在全局排序后的 rows 上从后向前扫描；`Rows` 把完整切片交给调用方。二者都不处理 sequence 结束标记、列号或文件号到路径的二次解析，因为 `LineEntry` 里已经是解析后的路径。
 
-- `LineEntry` 只保留 `File`、`Line`、`Address`，列号、`is_stmt`、`basic_block`、`prologue_end`、`epilogue_begin`、`isa`、`discriminator` 不输出；`column` 等寄存器虽然会被若干操作码改写，但查询时看不到。
-- 地址计算按 `maximum_operations_per_instruction = 1` 处理：`max_ops_per_inst` 读入后丢弃，`opIndex` 只在复位时置 0，不随指令执行推进。
-- 特殊操作码和 `DW_LNS_copy` 只清 `basicBlock`；规范里 v4 还要求清 `prologue_end`、`epilogue_begin`、`discriminator`。`run` 在 sequence 结束时复位的字段也没有包括 `prologueEnd`、`epilogueBeg`、`isa`、`discriminator`。
-- `emitRow` 丢弃 `is_stmt == false` 的行；`end_sequence` 仍会调用它，只要当时 `is_stmt` 为真就生成一行，但 `LineEntry` 不保存结束标记，`LineForPC` 也不会跳过 sequence 结束行。
-- 未知标准/扩展操作码直接返回错误，`stdOpLen` 读入后不用于跳过未知操作码；`DW_LNE_define_file` 明确忽略；只按 32 位 initial length 切分单元，没有处理 64 位 DWARF 的 12 字节形式。
-- v5 只实现本文件列出的格式描述符和 `DW_FORM` 子集，目录表只保留路径，文件表只保留路径与目录索引；时间戳、大小等列读取后丢弃。
-
-这些简化不妨碍它服务第9章的 PC→源码行显示、按位置设断点、单步和源码列表，但读者不应把它当成一份“实现所有 v2–v5 细节”的行号表库。好在 `LineTable` 的查询接口很简单，后续需要更多列时，可以在 `LineEntry`、`emitRow` 和状态机的清理动作上继续扩展。
-
-#### 查询接口：`LineForPC`、`Rows` 与 `LineToPC`
-
-`LineForPC` 和 `Rows` 的代码已在开头给出。`LineForPC` 的语义是“地址不超过 pc 的最近一条行记录”，它在全局排序后的 rows 上从后向前扫描；`Rows` 把完整切片交给调用方。二者都不处理 sequence 结束标记、列号或文件号到路径的二次解析，因为 `LineEntry` 里已经是解析后的路径。
-
-`LineToPC` 是后续 ch9.2.12 追加的实现（当前 master 的 `pkg/dwarf/line.go:48-57`；tag ch8.5.2 没有它）：
+`LineToPC` 反过来按源码位置找地址（`pkg/dwarf/line.go:48-57`）：
 
 ```go
-// LineToPC 返回文件 file 行号 line 对应的首个地址（ch9.2.12）。
+// LineToPC 返回文件 file 行号 line 对应的首个地址。
 // 文件匹配采用后缀匹配（行号表中的路径可能带编译目录前缀）。
 func (lt *LineTable) LineToPC(file string, line int) (uint64, error) {
 	for _, row := range lt.rows {
@@ -833,23 +572,17 @@ func (lt *LineTable) LineToPC(file string, line int) (uint64, error) {
 }
 ```
 
-它顺序扫描 `rows`，要求 `row.Line == line` 且 `row.File` 以参数 `file` 结尾，返回第一条匹配记录的地址。因为 `ParseLine` 已按地址排序，同一文件同一行的多条记录中，它会返回地址最小的那条。后缀匹配是为了容忍行号表里的路径带编译目录前缀，让调用方可以只传 `main.go` 这样的短路径；它没有做路径规范化，文件名后缀相同时可能匹配到不希望的文件，这是该接口的边界。找不到时返回错误。
+它顺序扫描 `rows`，要求 `row.Line == line` 且 `row.File` 以参数 `file` 结尾，返回第一条匹配记录的地址。因为 `ParseLine` 已按地址排序，同一文件同一行的多条记录中，它会返回地址最小的那条。后缀匹配是为了容忍行号表里的路径带编译目录前缀，让调用方可以只传 `main.go` 这样的短路径；它没有做路径规范化，文件名后缀相同时可能匹配到不希望的文件。找不到时返回错误。
 
-#### 测试覆盖
+#### 实现范围与边界
 
-`pkg/dwarf/line_test.go` 有三个测试，正好覆盖解析、多单元和 v5 三条路径：
-
-- `TestParseLineTable`（`pkg/dwarf/line_test.go:14-71`）使用 fixture `_fixtures/loop`。它打开 ELF 文件、读取 `.debug_line`、调用 `ParseLine(data, 8)`，先确认行记录非空；再通过 `.gosymtab`、`.gopclntab` 和 `debug/gosym` 找到 `main.main` 的入口地址，调用 `lt.LineForPC(uint64(fn.Entry))`，断言文件名以 `loop/main.go` 结尾且行号非零。这样就把状态机输出的行记录和真实程序里的函数入口对上了。
-- `TestParseLineMultiUnit`（`pkg/dwarf/line_test.go:75-111`）使用含主协程和子协程的 `loop2` fixture。它解析后遍历 `lt.Rows()` 收集所有文件名，断言其中能找到 `loop2/main.go`（直接匹配或后缀匹配），验证 `.debug_line` 中多个行号程序单元都能被连续解析。
-- `TestParseLineV5`（`pkg/dwarf/line_test.go:124-194`）不依赖 fixture，手工拼出一个 v5 行号程序单元：目录表只有 `/proj`，文件表只有 `hello.go` 且目录索引为 0；行号程序依次执行 `DW_LNE_set_address 0x1000`、`DW_LNS_advance_line +11`、`DW_LNS_copy`、`DW_LNE_end_sequence`。它期望得到 `/proj/hello.go:12 @ 0x1000`，并检查同一行覆盖后续地址、`LineToPC("hello.go", 12)` 能反查到 `0x1000`、地址 `0xfff` 查询失败。这个测试把 v5 表格式、0 基文件号、特殊/标准操作码和行号查询串在了一起。
-
-这里也能看到前面版本说明提到的事实：`TestParseLineV5` 调用了 `lt.LineToPC`，而 tag ch8.5.2 的 `line.go` 还没有 `LineToPC`，所以只检出该 tag 时这个测试无法编译；当前 master 补上这个方法后，测试才能完整运行。在编写本节时的 master 上，`go test ./pkg/dwarf -run TestParseLine -v` 的三个测试均通过。
+当前实现输出 `File`、`Line`、`Address` 三列，列号、`is_stmt`、`basic_block`、`prologue_end`、`epilogue_begin`、`isa`、`discriminator` 不随行记录输出；`column` 等寄存器虽然会被若干操作码改写，但查询时看不到。地址计算按 `maximum_operations_per_instruction = 1` 处理：`max_ops_per_inst` 读入后暂未使用，`opIndex` 只在头部初始化和 sequence 复位时置 0。特殊操作码和 `DW_LNS_copy` 只清 `basicBlock`，sequence 复位也没有处理 `prologueEnd`、`epilogueBeg`、`isa`、`discriminator`。`emitRow` 丢弃 `is_stmt == false` 的行，`end_sequence` 仍会调用它，只要当时 `is_stmt` 为真就生成一行，但 `LineEntry` 不保存结束标记，`LineForPC` 也不会跳过 sequence 结束行。此外，`ParseLine` 按 32 位 initial length 切分单元，不处理 64 位 DWARF 的 12 字节形式；`stdOpLen` 不用于跳过未知操作码，未知标准/扩展操作码直接报错；v5 只实现了前面列出的格式描述符与 `DW_FORM` 子集。需要这些列或更完整的 v5 行为时，可以从 `LineEntry`、`emitRow`、状态机的清理动作和 `parseV5Table` 入手扩展。
 
 ### 本节小结
 
 本节主要探讨了 DWARF 行号表如何建立机器指令地址与源码位置之间的映射关系，核心内容包括：DWARF v4 把行号表编码为行号程序，由状态机执行字节码后得到完整的行号表；特殊操作码把行号增量、操作指针增量和向行号表录入一行合成一个字节；附录 D.5 的 8086 例子按相邻语句的地址增量和行号增量算出特殊操作码，并说明调试器如何执行行号程序、按源码位置或 PC 查询。本节内容为读者学习按源码位置设置断点、按 PC 显示源码，以及后续的调用帧信息打下了基础。
 
-后半部分对照 godbgv2：`ParseLine` 逐个解析行号程序单元并按地址排序，`parseHeader` 按 `version` 处理 v2–v5 的头部与目录/文件表，`run`、`standardOp`、`extendedOp` 分派三类操作码，`emitRow` 把状态机输出成三列的 `LineEntry`，`LineForPC`、`Rows` 以及后续 ch9.2.12 追加的 `LineToPC` 提供查询。教学实现保留了规范的主干，也省略了列号、部分寄存器和若干 v4/v5 细节，读代码时需要留意。
+后半部分对照 godbgv2：`ParseLine` 逐个解析行号程序单元并按地址排序，`parseHeader` 按 `version` 处理 v2–v5 的头部与目录/文件表，`run`、`standardOp`、`extendedOp` 分派三类操作码，`emitRow` 把状态机输出成三列的 `LineEntry`，`LineForPC`、`Rows` 和 `LineToPC` 提供查询。当前实现只覆盖了规范的主干，列号、部分寄存器和若干 v4/v5 细节没有输出或处理，读代码时需要留意。
 
 标准操作码和扩展操作码的全部动作见 DWARF v4 的 6.2.5.2 与 6.2.5.3。要看真实编译单元的行号表，可以使用 [hitzhangjie/dwarfviewer](https://github.com/hitzhangjie/dwarfviewer)。
 
@@ -859,4 +592,4 @@ func (lt *LineTable) LineToPC(file string, line int) (uint64, error) {
 * DWARF v2，https://dwarfstd.org/doc/dwarf-2.0.0.pdf （行号程序版本 2）
 * Introduction to the DWARF Debugging Format，https://dwarfstd.org/doc/Debugging-using-DWARF-2012.pdf
 * dwarfviewer，https://github.com/hitzhangjie/dwarfviewer
-* godbgv2，`pkg/dwarf/line.go`、`pkg/dwarf/line_test.go`（本文对照当前 master；核心解析对应 tag `ch8.5.2`，`LineToPC` 对应后续 ch9.2.12）
+* godbgv2，`pkg/dwarf/line.go`、`pkg/dwarf/line_test.go`
