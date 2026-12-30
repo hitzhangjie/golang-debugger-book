@@ -205,6 +205,16 @@ func main() {
 
 <img alt="dwarf_desc_variable" src="assets/dwarf_desc_variable_scopes.png" width="720px">
 
+### 了解更多
+
+- Debugging Using DWARF (2012), https://www.scribd.com/document/403070136/Debugging-Using-DWARF-2012
+- Types of Declarations, 请参考 DWARF v2 章节3.2.2.1 和 章节3.2.2.2；
+- Accessibility of Declarations, 有些语言提供了对对象或者其他实体的访问控制，可以通过指定属性 DW_AT_accessibility 来实现, 可取值 DW_ACCESS_public, DW_ACCESS_private, DW_ACCESS_protected；
+- Visualbility of Declarations, 指定声明的可见性，声明是否在其它模块中可见，还是只在当前声明模块中可见，可以通过指定属性 attribute DW_AT_visualbility 来实现, 可取值 DW_VIS_local, DW_VIS_exported, DW_VIS_qualified；
+- Virtuality of Declarations, C++提供了虚函数、纯虚函数支持，可以通过指定属性 DW_AT_virtuality 来实现, 可取值 DW_VIRTUALITY_none, DW_VIRTUALITY_virtual, DW_VIRTUALITY_pure_virtual；
+- Artificial Entries, 编译器可能希望为那些不是在程序源码中声明的对象或类型添加调试信息条目，举个例子，C++中类成员函数（非静态成员），每个形式参数都有一个形参描述条目，此外还需要多加一个描述隐式传递的this指针；
+- Declaration coordinates, 每个描述对象、模块、函数或者类型的DIE（调试信息条目）都会有下面几个属性 DW_AT_decl_file、DW_AT_decl_line、DW_AT_decl_column，这几个属性描述了声明在源文件中出现的位置；
+
 ### godbgv2 设计实现
 
 前面几节讲的是 DWARF 规范如何描述类型。把规范落到代码里，godbgv2 的做法是在标准库 `debug/dwarf` 已经解析出的 DIE 流之上，再实现一层查询和类型建模。本节代码对应 godbgv2 的 tag `ch8.4.1`。
@@ -462,16 +472,6 @@ func (r *Reader) typeOfAttr(entry *stddwarf.Entry, attr stddwarf.Attr) (Type, er
 回到“变量定义”里的场景：`FindVariable` 找到局部变量的 DIE 后，`TypeOfEntry` 读取它的 `DW_AT_type`，就得到变量类型。`FindVariable` 只匹配 `DW_TAG_variable`；函数形参是 `DW_TAG_formal_parameter`，但同样可以用 `TypeOfEntry` 解析。工程测试以 `loop` fixture 为例，覆盖了按名称找类型、由变量 DIE 解析类型、以及结构体成员解析这三条路径。
 
 第9章分析运行时类型和类型图时，会在本节类型模型的基础上继续扩展，处理自引用类型带来的环，并补充运行时需要的类型查询和成员偏移接口；相关实现到对应章节再展开。
-
-### 了解更多
-
-- Debugging Using DWARF (2012), https://www.scribd.com/document/403070136/Debugging-Using-DWARF-2012
-- Types of Declarations, 请参考 DWARF v2 章节3.2.2.1 和 章节3.2.2.2；
-- Accessibility of Declarations, 有些语言提供了对对象或者其他实体的访问控制，可以通过指定属性 DW_AT_accessibility 来实现, 可取值 DW_ACCESS_public, DW_ACCESS_private, DW_ACCESS_protected；
-- Visualbility of Declarations, 指定声明的可见性，声明是否在其它模块中可见，还是只在当前声明模块中可见，可以通过指定属性 attribute DW_AT_visualbility 来实现, 可取值 DW_VIS_local, DW_VIS_exported, DW_VIS_qualified；
-- Virtuality of Declarations, C++提供了虚函数、纯虚函数支持，可以通过指定属性 DW_AT_virtuality 来实现, 可取值 DW_VIRTUALITY_none, DW_VIRTUALITY_virtual, DW_VIRTUALITY_pure_virtual；
-- Artificial Entries, 编译器可能希望为那些不是在程序源码中声明的对象或类型添加调试信息条目，举个例子，C++中类成员函数（非静态成员），每个形式参数都有一个形参描述条目，此外还需要多加一个描述隐式传递的this指针；
-- Declaration coordinates, 每个描述对象、模块、函数或者类型的DIE（调试信息条目）都会有下面几个属性 DW_AT_decl_file、DW_AT_decl_line、DW_AT_decl_column，这几个属性描述了声明在源文件中出现的位置；
 
 ### 本节小结
 
