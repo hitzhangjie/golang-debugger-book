@@ -1,8 +1,8 @@
 ## DWARF解析与对照实验
 
-8.8 介绍了 godbgv2 的 `pkg/dwarf` 如何分层：标准库负责读取 ELF 和 DIE 流，`pkg/dwarf` 负责把 DWARF 数据解释成类型、位置、行号表和 CFI 规则。这一节不再拿第三方库做实验，而是直接用 godbgv2 自己的测试和 walkthrough，把“从 ELF 到调试信息”的链路走一遍。
+8.8 介绍了 godbgv2 的 `pkg/dwarf` 如何分层：标准库负责读取 ELF 和 DIE 流，`pkg/dwarf` 负责把 DWARF 数据解释成类型、位置、行号表和 CFI 规则。这一节直接用 godbgv2 自己的测试和 walkthrough，把“从 ELF 到调试信息”的链路走一遍。
 
-本节所有代码都来自 godbgv2 的 `pkg/dwarf` 测试，对应 tag 在正文中标注；需要复现时先构建 fixtures：
+本节所有代码都来自 godbgv2 当前 master 的 `pkg/dwarf` 测试；需要复现时先构建 fixtures：
 
 ```bash
 cd godbgv2
@@ -12,14 +12,12 @@ go test -v ./pkg/dwarf
 
 测试用的调试目标是 `_fixtures/loop` 等示例程序，测试代码直接打开这些 ELF 文件，读取 `.debug_info`、`.debug_line`、`.debug_frame` 等节。
 
-> 注意：如果检出 `ch8.5.2` 到 `ch8.6` 之间的 tag，整包 `go test ./pkg/dwarf` 会因为 `line_test.go` 引用了这些 tag 尚未实现的 `LineToPC` 而编译失败；复现请使用当前 `master` 或 `ch9.2.12` 之后的 tag，或临时排除该测试/断言。
-
 ### 实验准备：打开 ELF 和 DWARF 数据
 
 `pkg/dwarf` 的测试不会自己解析 ELF，而是复用标准库 `debug/elf` 打开文件，再用 `debug/dwarf` 拿到 DWARF 数据。`reader_test.go` 里的 `openLoop` 是几个实验共用的入口：
 
 ```go
-// pkg/dwarf/reader_test.go:10-27（ch8.4.1）
+// pkg/dwarf/reader_test.go:10-27
 func openLoop(t *testing.T) (*Reader, func()) {
 	t.Helper()
 	bin := "../../_fixtures/loop"
@@ -51,7 +49,7 @@ func openLoop(t *testing.T) (*Reader, func()) {
 `TestFindVariableAndType` 先找局部变量 `main.main` 中的 `i`，再通过变量 DIE 的 `DW_AT_type` 解析它的类型：
 
 ```go
-// pkg/dwarf/reader_test.go:46-66（ch8.4.1，节选）
+// pkg/dwarf/reader_test.go:46-66（节选）
 v, err := r.FindVariable("main.main", "i")
 if err != nil {
 	t.Fatalf("FindVariable error: %v", err)
@@ -72,21 +70,21 @@ if !ok || bt.Name != "int" {
 `TestFindType` 则直接按类型名查 `int`：
 
 ```go
-// pkg/dwarf/reader_test.go:68-89（ch8.4.1，节选）
+// pkg/dwarf/reader_test.go:68-89（节选）
 entry, err := r.FindType("int")
 typ, err := r.TypeFromDIE(entry)
 bt, ok := typ.(*BasicType)
 // bt.Name == "int", bt.ByteSize == 8
 ```
 
-`TestStructType` 本意是验证结构体字段和偏移的解析；但 `loop` fixture 的 DWARF 里没有它查找的 Go 标准库 `debug/dwarf.StructField` 类型，所以当前在 `loop` 上直接 `Skip`。这通常也说明：**DWARF 里通常只保留被链接进程序的存活代码引用到的类型，测试程序没用到某类型时，链路不会凭空给出结果。**
+`TestStructType` 用来验证结构体字段和偏移解析；`loop` 示例没有引用 Go 标准库的 `debug/dwarf.StructField`，该测试会跳过。这也说明 Go 链接器通常只保留被引用到的类型调试信息。
 
 ### 实验二：读取变量和位置表达式
 
 变量类型只回答了“它是什么”，位置表达式回答“它在哪”。`op_test.go` 用最小字节序列验证 `OpContext.Eval` 的栈机行为：
 
 ```go
-// pkg/dwarf/op_test.go:7-18（ch8.4.2）
+// pkg/dwarf/op_test.go:7-18
 func TestOpArith(t *testing.T) {
 	c := &OpContext{}
 	v, err := c.Eval([]byte{0x44, 0x46, 0x22}) // lit20 lit22 plus
@@ -102,7 +100,7 @@ func TestOpArith(t *testing.T) {
 `lit20` 把 20 压栈，`lit22` 把 22 压栈，`plus` 弹出两数相加，栈顶得到 42。真实调试时，`OpContext` 还需要运行时上下文：
 
 ```go
-// pkg/dwarf/op_test.go:20-43（ch8.4.2，节选）
+// pkg/dwarf/op_test.go:20-43（节选）
 c := &OpContext{Regs: map[uint64]uint64{1: 0x1000}}
 v, err := c.Eval([]byte{0x71, 0x08}) // breg1 +8
 // v == 0x1008
@@ -119,7 +117,7 @@ v, err = c.Eval([]byte{0x71, 0x78}) // breg1 -8
 - `[0x2000, 0x3000)`：`call_frame_cfa`。
 
 ```go
-// pkg/dwarf/loclist_test.go:48-59（ch8.4.2，节选）
+// pkg/dwarf/loclist_test.go:48-59（节选）
 e := l.EntryFor(0x1500)
 // e.Expr 是 lit20 lit22 plus
 e = l.EntryFor(0x2500)
@@ -136,7 +134,7 @@ if e := l.EntryFor(0x5000); e != nil {
 `reader_test.go` 用 `FindFunction("main.main")` 验证函数查询：
 
 ```go
-// pkg/dwarf/reader_test.go:29-44（ch8.4.1）
+// pkg/dwarf/reader_test.go:29-44
 fn, err := r.FindFunction("main.main")
 if err != nil {
 	t.Fatalf("FindFunction error: %v", err)
@@ -156,7 +154,7 @@ if fn.Val(0x11) == nil { // DW_AT_low_pc
 行号表实验直接读 `.debug_line`，不经过 `debug/dwarf` 的 LineReader，而是交给 godbgv2 的 `ParseLine`：
 
 ```go
-// pkg/dwarf/line_test.go:14-63（ch8.5.2，节选）
+// pkg/dwarf/line_test.go:14-63（节选）
 data, err := f.Section(".debug_line").Data()
 lt, err := ParseLine(data, 8)
 if len(lt.Rows()) == 0 {
@@ -173,7 +171,7 @@ file, line, err := lt.LineForPC(uint64(fn.Entry))
 
 这里的 `0x4b3940` 是测试环境里 `main.main` 的入口地址（取决于具体构建和 Go 版本，不应在书里当成固定常量）；能看到行号表有 39157 行记录，`LineForPC` 能把入口 PC 映射到 `loop/main.go` 的第 13 行。这与第 9 章的 `list`、断点位置换算使用的是同一张表。
 
-需要说明一个历史细节：`LineToPC` 是后续 godbgv2 tag `ch9.2.12` 才补进 `line.go` 的；从 `ch8.5.2` 到 `ch8.6` 的 tag 快照中，`line_test.go` 都已引用它而实现尚未带入，因此这些 tag 的整包测试都不能独立编译。复现请使用 `master` 或 `ch9.2.12` 之后的 tag，或临时排除该测试/断言。
+`LineToPC` 则完成反方向的查询：给定文件名和行号，返回对应的地址。
 
 `TestParseLineMultiUnit` 验证 `.debug_line` 里多个编译单元的行号程序可以连续解析；`TestParseLineV5` 还用手工构造的最小 v5 行号表验证目录表/文件表的新格式，期望 `LineForPC(0x1000)` 得到 `/proj/hello.go:12`，并验证 `LineToPC("hello.go", 12)` 能反查到 `0x1000`。
 
@@ -182,7 +180,7 @@ file, line, err := lt.LineForPC(uint64(fn.Entry))
 `frame_test.go` 读取 `.debug_frame`，交给 `ParseFrame` 解析，再按 `main.main` 的入口地址查 CFA 规则：
 
 ```go
-// pkg/dwarf/frame_test.go:13-57（ch8.5.3，节选）
+// pkg/dwarf/frame_test.go:13-57（节选）
 data, err := f.Section(".debug_frame").Data()
 ft, err := ParseFrame(data, 8)
 // ...
@@ -222,18 +220,18 @@ PASS
 
 这里的入口地址、CU 数和行号都随 Go 版本、fixture 构建方式变化，正文只是本次运行环境的示例值。
 
-这段走读对应 `ch8.6` 的综合实践 tag。它没有依赖 delve：ELF 读取、DIE 流由标准库完成，类型、行号表、CFI 和查询入口全部是 godbgv2 自己实现的 `pkg/dwarf`。
+这段走读对应 godbgv2 的综合实践代码。ELF 读取、DIE 流由标准库完成，类型、行号表、CFI 和查询入口由 `pkg/dwarf` 实现。
 
 ### 这些实验的对应关系
 
-| 实验 | godbgv2 代码/测试 | 书稿小节 | tag |
-|---|---|---|---|
-| 打开 ELF、拿 DWARF 数据 | `reader_test.go: openLoop` | 8.8 / 8.9 | `ch8.4.1` |
-| 类型与变量查询 | `reader_test.go: TestFindVariableAndType` 等 | 8.4.1 | `ch8.4.1` |
-| 位置表达式 / loclist | `op_test.go`、`loclist_test.go` | 8.4.2 | `ch8.4.2` |
-| Subprograms / 内联子程序 | `reader_test.go`、`reader.go` | 8.4.3 | `ch8.4.3` |
-| 行号表 | `line_test.go` | 8.5.2 | `ch8.5.2` |
-| CFI | `frame_test.go` | 8.5.3 | `ch8.5.3` |
-| 综合链路 | `walkthrough_test.go` | 8.9 | `ch8.6` |
+| 实验 | godbgv2 代码/测试 | 书稿小节 |
+|---|---|---|
+| 打开 ELF、拿 DWARF 数据 | `reader_test.go: openLoop` | 8.8 / 8.9 |
+| 类型与变量查询 | `reader_test.go: TestFindVariableAndType` 等 | 8.4.1 |
+| 位置表达式 / loclist | `op_test.go`、`loclist_test.go` | 8.4.2 |
+| Subprograms / 内联子程序 | `reader_test.go`、`reader.go` | 8.4.3 |
+| 行号表 | `line_test.go` | 8.5.2 |
+| CFI | `frame_test.go` | 8.5.3 |
+| 综合链路 | `walkthrough_test.go` | 8.9 |
 
-这些实验不是“演示第三方库能干什么”，而是第9章符号层后面会真正调用的 API 的最小验证。下一章会在这个解析层之上，继续接入目标进程、寄存器、内存和调试命令。
+这些实验是第9章符号层后续会真正调用的 API 的最小验证。下一章会在这个解析层之上，继续接入目标进程、寄存器、内存和调试命令。
