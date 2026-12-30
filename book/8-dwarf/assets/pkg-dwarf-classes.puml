@@ -9,6 +9,7 @@ class "Reader" as Reader {
   + FindVariable(fn, name)
   + FindType(name)
   + TypeFromDIE(entry)
+  + TypeOfEntry(entry)
   + Subprograms()
   + InlinedSubroutines(fn)
 }
@@ -67,6 +68,6 @@ LineTable *-- LineEntry
 FrameTable *-- FDE
 FDE --> CfaRule
 Loclist *-- LoclistEntry
-LoclistEntry ..> OpContext : evaluates Expr
+OpContext ..> LoclistEntry : Eval(entry.Expr)
 OpContext *-- Piece
 @enduml
