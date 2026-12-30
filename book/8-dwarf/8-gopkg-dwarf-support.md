@@ -1,248 +1,215 @@
-## 从标准库到自研：Go DWARF实现参考
+## 从标准库到自研：godbgv2 的 DWARF 解析库
 
-8.7 用标准库读了一遍 DWARF：它能读 `.debug_info`、`.debug_line`，但读不了 `.debug_frame`，也没有提供类型、变量、函数这些更高层的查询接口。这一节看 Go 生态里还有哪些 DWARF 实现，它们各自适合什么场景，以及 godbgv2 为什么要自研 `pkg/dwarf`、在哪些地方参考 delve 的设计。
+8.7 用标准库读了一遍 DWARF：`debug/dwarf` 能读 `.debug_info`、`.debug_line`，但对 `.debug_frame`、`.debug_loc`、位置表达式、类型语义等能力覆盖不完整。到了写符号级调试器时，我们会反复遇到这些缺口：要按名字查函数和变量、要把 `DW_AT_location` 求值成地址、要从 PC 反查源码行、要根据 CFI 展开调用栈。
 
-### 为什么要探讨这个问题
+这一节不再罗列生态里的第三方实现，而是直接看 godbgv2 自己怎么解决这些缺口：`pkg/dwarf` 在标准库之上补了哪些层，各文件负责什么，核心数据结构之间是什么关系，以及为什么只做“够用的教学子集”。delve 的 `pkg/dwarf` 只作为设计参考和语义对照，godbgv2 不直接依赖它，也不整包复制它的代码。
 
-Go编译工具链在进行编译链接时会生成DWARF调试信息，有哪些Go库可以实现对这些数据的读取呢？读取的话，针对类型、变量、常量、函数（包括参数列表、返回值）等，有没有参考手册可以得知具体应该如何读取呢（不同语言不同程序构造的DWARF数据也不同）？现在，有没有这方面更友好的开源库、参考手册、文档呢？
+### 为什么还要自研
 
-我因为详细钻研过DWARF规范，所以我能非常自然理解DWARF数据生成、解析这其中的工作量有多大，我们有些读者可能会想难道和读写一个ELF文件的工作量有啥巨大的差距不成？是的，有非常大的差距，完全没法类比。大家看下delve调试器中pkg/dwarf下的代码量，就知道为什么我们要探讨Go DWARF Support这个问题了。
+先明确一个容易误解的点：**godbgv2 的 `pkg/dwarf` 没有抛弃标准库。**
 
-```bash
-$ cloc path-to/delve/pkg/dwarf
-      35 text files.
-      34 unique files.                            
-       3 files ignored.
+- ELF 文件、节区（`.debug_info`、`.debug_line`、`.debug_frame` 等）的打开与读取仍然用 `debug/elf`；
+- `.debug_info` 中的编译单元、DIE 流、缩写表、属性原始值解码仍然用 `debug/dwarf.Data` 和 `debug/dwarf.Reader`；
+- godbgv2 自研的是标准库没有提供、或者只提供了半套的“语义层”和独立解析器：
+  - 按名字/地址查找 DIE，并把 DIE 解析成教学用的类型模型；
+  - `DW_OP_*` 位置表达式求值和 `.debug_loc` 位置列表解析；
+  - `.debug_line` 行号表状态机，以及 PC↔源码行双向转换；
+  - `.debug_frame` 的 CFI/CFA 规则解析；
+  - `.debug_aranges`、压缩节解压等辅助能力；
+  - 后续第9章还会用到 `.debug_ranges` 的地址区间解析。
 
-github.com/AlDanial/cloc v 2.04  T=0.03 s (1200.7 files/s, 279205.9 lines/s)
--------------------------------------------------------------------------------
-Language                     files          blank        comment           code
--------------------------------------------------------------------------------
-Go                              34            920            573           6413
--------------------------------------------------------------------------------
-SUM:                            34            920            573           6413
--------------------------------------------------------------------------------
-```
+这样分层的好处是：标准库负责“把节字节读出来、把 DIE 流解码出来”，`pkg/dwarf` 负责“把调试信息解释成调试器能直接查询的结构”。第9章的 `pkg/proc` 再在 `pkg/dwarf` 之上接入运行时寄存器、内存、线程和断点。
 
-专注于调试领域的开发者，应该说非常小众，而Go目前仍然是一个比较年轻的语言，So：
+### 职责边界
 
-- Go团队不太可能在标准库里维护一个受众不多但是又“大而全”的DWARF实现，这非常耗费精力。
-- Go编译工具链专注于生成DWARF调试信息，这部分信息是相对比较全面的，该生成的都生成了，缺点是文档比较少。
-- debug/dwarf是专注于DWARF数据读取，但是也不是Go编译工具链生成的信息都支持读取，比如.debug_frame它就不支持读取。
+下面这张图是 godbgv2 里与 DWARF 解析相关的包依赖关系：
 
-也是因此，Go非官方调试器 [go-delve/delve](https://github.com/go-delve/delve) 内部才自己实现了这部分DWARF的生成、解析逻辑，一方面与Go编译工具链团队生成的DWARF数据做对比，一方面对Go编译工具链生成DWARF数据描述不够充分的时候，也方便从调试器开发者视角去反馈下此处应该如何生成更好，这样就形成了和Go核心团队的协作、共建。
+![godbgv2 pkg/dwarf 包依赖](assets/pkg-dwarf-modules.png)
 
-> ps: 有个小哥学习调试器开发时，开发了个demo [ggg](https://github.com/ConradIrwin/ggg) ，当时也定制化了debug/dwarf，详见：[ConradIrwin/go-dwarf](https://github.com/ConradIrwin/go-dwarf)。这里只是举个定制化 `debug/dwarf`的例子，不代表这个库可用，而且最后更新已经是11年前的事情了。即使要用，也应该优先考虑 `go-delve/delve` 中的实现部分。
+图的 PlantUML 源码在 `assets/pkg-dwarf-modules.puml`：
 
-### 实现1：Go标准库 debug/dwarf
+```plantuml
+@startuml
+skinparam packageStyle rectangle
+skinparam shadowing false
+left to right direction
 
-前面小节我们介绍了go标准库 `debug/dwarf`，它提供了对DWARF调试信息的解析，作为官方实现它提供了底层的API，允许你遍历和检查DWARF数据结构。
-
-相对来说，官方库是最基础和可靠的选择。如果需要进行更高级的分析或集成，可能需要基于官方库进行二次开发，在此基础上增加更多的特性、提供更高级的抽象等。我们分析了为什么当前 `debug/dwarf` 不太可能做到“完美”的原因，也列举了 `go-delve/delve` 和 `ggg` 的例子。
-
-OK，那我们看下 `debug/dwarf` 的支持程度和局限性，以go1.24为例：
-
-- 支持读取 .debug_ .zdebug_ sections；
-- 如果调试信息开了zlib或者zstd压缩，支持自动解压缩 `debug/elf.(*Section).Data()`；
-- 读取可重定位目标文件时，`debug/elf.(*File).DWARF` 会在内部调用未导出的 `applyRelocations` 按需重定位；`ET_EXEC` 不再重定位；
-- DWARFv4多个.debug_types，dwarf.Data里面对其section名进行额外的编号，方便定位问题；
-- 被保留下来的 .debug_ / .zdebug_ sections，dwarf.Data里面统一转换为.debug_ sections；
-- .debug_* / .zdebug_* 都会被遍历并解压，但 dwarf.Data 只保留其中一部分（abbrev、info、str、line、ranges、.debug_types 及 DWARF v5 的 addr、line_str、str_offsets、rnglists），.debug_frame、.debug_loc 等会被忽略。
-
-file: src/debug/elf/file.go（go1.24，`(*File).DWARF`）
-
-下面是简化后的结构示意：省略了错误处理，重定位循环也只保留要点。
-
-```go
-func (f *File) DWARF() (*dwarf.Data, error) {
-    // 获取 .[z]debug_ sections 后面的后缀，其他 section 返回 ""
-    dwarfSuffix := func(s *Section) string { ... }
-
-    // 取 section 数据：Section.Data() 内部按需解压缩，这里再按需重定位
-    sectionData := func(i int, s *Section) ([]byte, error) {
-        b, _ := s.Data()
-        if f.Type == ET_EXEC {
-            // ET_EXEC 的重定位在链接期已完成，.rela 里的数据可能是错的
-            return b, nil
-        }
-        // 非 ET_EXEC：找出 Info 指向本节 s 的 SHT_REL/SHT_RELA，
-        // 把重定位应用到 b 上，即 f.applyRelocations(b, rd)
-        ...
-        return b, nil
-    }
-
-    // 第一轮：只处理 debug/dwarf 最早支持的那几个 section
-    var dat = map[string][]byte{"abbrev": nil, "info": nil, "str": nil, "line": nil, "ranges": nil}
-    for i, s := range f.Sections {
-        suffix := dwarfSuffix(s)
-        if suffix == "" {
-            continue
-        }
-        if _, ok := dat[suffix]; !ok {
-            continue
-        }
-        b, _ := sectionData(i, s)
-        dat[suffix] = b
-    }
-
-    // 先只用第一轮的结果构造 dwarf.Data
-    d, _ := dwarf.New(dat["abbrev"], nil, nil, dat["info"], dat["line"], nil, dat["ranges"], dat["str"])
-
-    // 第二轮：收下 .debug_types 和其他 DWARFv4/v5 sections
-    for i, s := range f.Sections {
-        suffix := dwarfSuffix(s)
-        if suffix == "" {
-            continue
-        }
-        if _, ok := dat[suffix]; ok {
-            continue // 第一轮已处理
-        }
-        b, _ := sectionData(i, s)
-        if suffix == "types" {
-            // 多个 .debug_types 时，section 名带上编号，方便定位问题
-            d.AddTypes(fmt.Sprintf("types-%d", i), b)
-        } else {
-            d.AddSection(".debug_"+suffix, b)
-        }
-    }
-
-    return d, nil
+package "godbgv2" {
+  [cmd] as cmd
+  [pkg/service] as service
+  [pkg/proc] as proc
+  [pkg/dwarf] as pkgdwarf
+  [pkg/locspec] as locspec
 }
+
+package "Go standard library" {
+  [debug/elf] as elf
+  [debug/dwarf] as stddwarf
+}
+
+cmd --> service
+service --> proc
+proc --> pkgdwarf
+proc --> locspec
+proc --> elf
+proc --> stddwarf
+pkgdwarf --> stddwarf : Data / Entry / Reader
+@enduml
 ```
 
-`debug/dwarf` 会遍历这些 section，但只保留上面列出的那些。这还不够！读取、解析并提供了合适的API后，对我们才真正的有用。调试器要实现常规的调试能力，需要：
+其中：
 
-- 支持类型、变量、常量的查看或者修改，需要读取解析.debug_info中的DIEs -- debug/dwarf支持
-- 需要能实现指令地址与源代码位置之间的转换，需要读取解析.debug_line中的行号表 -- debug/dwarf支持
-- 实现调用栈回溯，需要读取解析 `.debug_frame` 中的调用帧信息（CFI） -- debug/dwarf不支持!!!
-  >ps: go runtime是利用了.gopclntab并结合tls.g信息生成调用栈。这是 runtime 自己的做法，调试器展开调用栈仍用 `.debug_frame`。
-- 其他的sections也没有提供对应的API来操作。
+- `cmd` 只负责命令行和展示，不直接解析 DWARF；
+- `pkg/proc` 持有 `BinaryInfo`，负责打开 ELF、缓存行号表/帧表、把寄存器/内存上下文交给 DWARF 求值器；
+- `pkg/dwarf` 处理的是“section 字节 → 结构化调试信息”，不依赖正在运行的进程；
+- `pkg/locspec` 负责用户输入的位置描述（函数名、`file:line`、`*addr` 等），与 DWARF 解析解耦；
+- `debug/elf` 负责 ELF/节区读取；`debug/dwarf` 负责 `.debug_info` 的 DIE 流和属性原始值解码。
 
-总的来说，就是 debug/dwarf 完成了DWARF数据的读取、解压缩、重定位，但是并没有提供全面完整的API覆盖，我们想读取不同类型的DWARF信息时就比较棘手。这也意味着，要实现调试器里面需要的各种DWARF数据的查询操作，我们要自己实现。
+### 文件与职责
 
-### 实现2：Go工具链 cmd/internal/dwarf
+`pkg/dwarf` 不是照搬某个第三方库，而是按职责拆成几块，每个文件对应 DWARF 的一个概念：
 
-在Go编译工具链层面，DWARF调试信息的生成，是分散在编译器、链接器中的，它们都涉及DWARF调试信息生成的工作，分工不同，cmd/internal/dwarf这个公共库编译器、链接器都在使用。
+| 文件 | 主要内容 | 对应 tag |
+|---|---|---|
+| `doc.go` | 包说明、DWARF v4 章节索引和净室声明 | `ch8.4.1` 起 |
+| `reader.go` | `Reader`：编译单元、函数、变量、类型查询；DIE 遍历和地址范围判断 | `ch8.4.1` / `ch8.4.3` |
+| `type.go` | 教学用类型模型：`Type`、`BasicType`、`PointerType`、`StructType`、`ArrayType` | `ch8.4.1` |
+| `op.go` / `opcodes.go` | `DW_OP_*` 栈机求值，`OpContext`，操作码名称 | `ch8.4.2` / `ch8.4.4` |
+| `loclist.go` | `.debug_loc` 位置列表解析与按 PC 查条目 | `ch8.4.2` |
+| `leb128.go` | ULEB128/SLEB128 编解码 | `ch8.4.4` |
+| `section.go` | `.debug_aranges` 解析，SHF_COMPRESSED/`.zdebug` 解压 | `ch8.5.1` / `ch8.5.6` |
+| `line.go` | `.debug_line` 行号表状态机，`LineForPC`；`LineToPC` 是后续 `ch9.2.12` 追加的 | `ch8.5.2` |
+| `frame.go` | `.debug_frame` CFI 状态机，`FDE`/`CfaRule`/`FrameTable` | `ch8.5.3` |
 
-- `go tool compile` ，会记录一系列的 link.LSym (link.LSym.Type=SDWARFXXX，link.LSym.P=DWARF编码数据）；
-- `go tool link`，会整合、转换、加工输入目标文件中编译器记录的上述信息，最终输出调试信息到.debug_ sections；
+测试文件和实现放在同一个包里：`reader_test.go`、`op_test.go`、`loclist_test.go`、`leb128_test.go`、`section_test.go`、`section_compress_test.go`、`line_test.go`、`frame_test.go`，以及端到端走读示例 `walkthrough_test.go`。后面 8.9 会直接使用这些测试和示例。
 
-编译器、链接器的上述工作过程已在 8.6.2、8.6.3 介绍过。
+### 核心数据结构
 
-现在，我们先看下cmd/internal/dwarf这个package支持哪些功能：
+`pkg/dwarf` 的核心类型可以分成三组：DIE 查询、位置求值、表结构。
 
-- dwarf_defs.go，定义了DWARF中的一些常量，DW_TAG类型、DW_CLS类型、DW_AT属性类型、DW_FORM编码形式、DW_OP操作指令、DW_ATE属性编码类型、DW_ACCESS访问修饰、DW_VIS可见性修饰、DW_VIRTUALITY虚函数修饰、DW_LANG语言类型（go是22）、DW_INL内联类型、DW_ORD按行（列）主序、DW_LNS行号表操作指令、DW_MACINFO宏定义操作、DW_CFA 调用帧指令，等等；
+![godbgv2 pkg/dwarf 核心数据结构](assets/pkg-dwarf-classes.png)
 
-  这些定义在 `go-delve/delve`中被归类到了不同的package中，这样更清晰一点。
-- dwarf.go，定义了一些生成、编码DWARF调试信息的公共代码，DWARF调试信息的生成是由编译器和链接器完成的，dwarf.go中定义了一些生成DWARF调试信息的导出函数，编译器、链接器中均有使用这部分函数。
+图的 PlantUML 源码在 `assets/pkg-dwarf-classes.puml`：
 
-> ps: dwarf.go对我们帮助很大，非常具有参考价值，因为各种程序构造的DWARF表示，有不少是在这个文件中实现的。阅读这个源文件，能够帮助我们了解描述不同的程序构造使用的DIE TAG、Attr等DWARF描述元素，这样我们自己实现调试器时，需要从中提取必要信息时就知道如何精准的反向操作。
+```plantuml
+@startuml
+skinparam classAttributeIconSize 0
+skinparam shadowing false
 
-这部分代码主要是给Go编译工具链使用的，设计实现和编译工具链的其他部分紧密结合，很难拿出来复用。这个包的组织也是放在internal目录下，不像 `debug/dwarf` 是暴露给普通Go开发者用的。即便觉得这部分代码非常有用，也要copy、paste后再做大量改动。`go-delve/delve` 中copy、paste了这部分代码用于生成DWARF数据进行比对、测试，但除了调试器本身这个项目，可能很难找到其他项目会这么干了。如果我们真想复用这部分代码可以复用 `go-delve/delve` 里的实现。
+class "Reader" as Reader {
+  - d *stddwarf.Data
+  + CompileUnits()
+  + FindFunction(name)
+  + FindVariable(fn, name)
+  + FindType(name)
+  + TypeFromDIE(entry)
+  + Subprograms()
+  + InlinedSubroutines(fn)
+}
 
-### 实现3：go-delve/delve/pkg/dwarf
+interface Type {
+  + String()
+  + Size()
+}
 
-#### how dlv handles DWARF?
+class BasicType
+class PointerType
+class StructType
+class StructField
+class ArrayType
 
-以流行的go调试器 `go-delve/delve` 为例，它是如何处理DWARF调试信息的呢？有没有使用标准库呢？为了求证这几点，可以在git仓库下执行 `git log -S "DWARF()"`来搜索下提交记录，找到几条关键信息：
+class LineTable {
+  + LineForPC(pc)
+  + LineToPC(file, line)
+  + Rows()
+}
+class LineEntry
 
-1. delve早期也是使用的标准库 `debug/dwarf`来实现调试信息解析，那个时候对go、delve都是一个相对早期的阶段，各方面都还不很成熟。
+class FrameTable {
+  + FDEForPC(pc)
+  + CFAForPC(pc)
+}
+class FDE
+class CfaRule
 
-   ```bash
-   commit f1e5a70a4b58e9caa4b40a0493bfb286e99789b9
-   Author: Derek Parker <parkerderek86@gmail.com>
-   Date:   Sat Sep 13 12:28:46 2014 -0500
+class Loclist {
+  + EntryFor(addr)
+  + Entries()
+}
+class LoclistEntry
 
-   Update for Go 1.3.1
+class OpContext {
+  + Eval(expr)
+  + Regs
+  + Mem
+  + CFA
+  + Pieces
+}
+class Piece
 
-   I decided to vendor all debug/dwarf and debug/elf files so that the
-   project can be go get-table. All changes that I am waiting to land in Go
-   1.4 are now captured in /vendor/debug/*.
-   ```
-2. delve开发者发现使用 `debug/dwarf`解析某些类型信息存在问题，于是使用package `x/debug/dwarf`予以了替换，临时先应付下这个问题。现在再看 `x/debug/dwarf`这个package，发现之前的一些源文件不见了，因为它已经被迁移到go源码树中。
+Reader ..> Type : parses DIE type
+Type <|.. BasicType
+Type <|.. PointerType
+Type <|.. StructType
+Type <|.. ArrayType
+StructType *-- StructField
+StructField --> Type
+PointerType --> Type
+ArrayType --> Type
 
-   ```bash
-   commit 54f1c9b3d40f606f7574c971187e7331699f378e
-   Author: aarzilli <alessandro.arzilli@gmail.com>
-   Date:   Sun Jan 24 10:25:54 2016 +0100
+LineTable *-- LineEntry
+FrameTable *-- FDE
+FDE --> CfaRule
+Loclist *-- LoclistEntry
+LoclistEntry ..> OpContext : evaluates Expr
+OpContext *-- Piece
+@enduml
+```
 
-       proc: replace debug/dwarf with golang.org/x/debug/dwarf
+几个关键关系：
 
-       Typedefs that resolve to slices are not recorded in DWARF as typedefs
-       but instead as structs in a way that there is no way to know they
-       are really slices using debug/dwarf.
-       Using golang.org/x/debug/dwarf instead this problem is solved and
-       as a bonus some types are printed with a nicer names: (struct string
-       → string, struct []int → []int, etc)
+- `Reader` 包着标准库解析出的 `*stddwarf.Data`。进入 `Reader` 的入口是 `NewReader`，它只负责“在 DIE 树上做语义查询”，不负责 ELF 读取；
+- `Type` 是 godbgv2 自己定义的教学类型模型，不是标准库的 `dwarf.Type`。它只保留基本类型、指针、结构体、数组四种；`TypeFromDIE` 通过 `DW_AT_type` 引用的 DIE offset 递归解析，并用 `seen` 集合做环检测；
+- `LineTable`、`FrameTable`、`Loclist` 都是由原始 `.debug_*` 节字节解析出来的表，查询时不再访问 ELF；
+- `OpContext` 是位置表达式的求值上下文。表达式本身是静态的，但求值需要运行时寄存器、内存和 CFA，这些由第9章的 `pkg/proc` 准备好后传进来。
 
-        Fixes #356 and #293
-   ```
-3. 后面 delve 把类型解析和 Go 特有的类型层次从 `x/debug/dwarf` 拆到自己的 `pkg/dwarf/godwarf`，其余部分换回标准库 `debug/dwarf`。
+### 一次调试查询如何穿过 `pkg/dwarf`
 
-   ```bash
-   commit 1e3ff49610690e9890a669c95d903184baae1f4f
-   Author: aarzilli <alessandro.arzilli@gmail.com>
-   Date:   Mon May 29 15:20:01 2017 +0200
+举几条第9章里会实际发生的查询链：
 
-       pkg/dwarf/godwarf: split out type parsing from x/debug/dwarf
+- **查函数**：`pkg/proc` 调 `dwarf.NewReader(bi.DWARF()).FindFunction("main.main")`。`FindFunction` 遍历 DIE 树，按 `DW_TAG_subprogram` 和 `DW_AT_name` 找匹配项；`*stddwarf.Entry` 返回后，`pkg/proc` 再根据 `EntryRange` 取入口地址和范围；
+- **查局部变量和类型**：`FindVariable("main.main", "i")` 找到 `DW_TAG_variable`，`TypeOfEntry` 沿 `DW_AT_type` 解析出 `int`，后续打印时再用变量 DIE 的 `DW_AT_location` 求地址；
+- **查全局变量**：`FindGlobalVariableInPC` 先判断 PC 属于哪个编译单元，再在该 CU 中找包级变量，避免不同包的全局变量重名；
+- **求变量位置**：`pkg/proc/variables.go` 取 `.debug_loc` 数据，调 `ParseLoclist`，再根据 PC 找到 `LoclistEntry`，最后构造带寄存器/内存/CFA 的 `OpContext` 并调用 `Eval` 执行 `DW_OP_*` 表达式；
+- **查源码位置**：`BinaryInfo.LineTable()` 调 `ParseLine`，之后 `LineForPC`/`LineToPC` 服务 `list`、断点解析和 PC→源码行显示；
+- **展开调用栈**：`BinaryInfo.FrameTable()` 调 `ParseFrame`，`CFAForPC` 给出当前 PC 的 CFA 规则；`pkg/proc` 再结合栈内存和返回地址逐帧回溯。
 
-       Splits out type parsing and go-specific Type hierarchy from
-       x/debug/dwarf, replace x/debug/dwarf with debug/dwarf everywhere,
-       remove x/debug/dwarf from vendoring.
-   ```
-4. 后续delve自己实现对debug_line的解析，并与标准库对比了处理结果，发现处理的功能正确性上与标准库已经一致了。
+这条分工线就是第8章和第9章的边界：第8章解释“DWARF 如何被读成表/类型/表达式”，第9章解释“调试器如何用这些表实现命令”。
 
-   不禁要问为什么要自己实现呢？我理解一方面是go、delve都在快速演进，go官方团队也没有在调试方面同步地下那么多功夫。另一方面，delve不可避免地要自己解析一部分调试信息。最终，delve开发者把.debug_line连同其他sections的解析全部重写，使得delve对调试信息的解析具备了更好的完备性。
+### 设计取舍
 
-   ```bash
-   commit 3f9875e272cbaae7e507537346757ac4db6d25fa
-   Author: aarzilli <alessandro.arzilli@gmail.com>
-   Date:   Mon Jul 30 11:18:41 2018 +0200
+godbgv2 的 `pkg/dwarf` 是一个**教学用的读取实现**，不是要替代全套 DWARF 标准库：
 
-       dwarf/line: fix some bugs with the state machine
+- 只做读，不生成 DWARF（生成过程在 8.6 已经讲完，代码在 Go 编译器中）；
+- 类型模型限制在 `BasicType`/`PointerType`/`StructType`/`ArrayType`，并保留环检测和字段偏移解析，足以支撑 `print`/`ptype` 等命令；
+- 位置表达式覆盖常用 `DW_OP_*` 指令，并用 `Pieces` 记录 `DW_OP_piece` 片段；不追求实现标准里的全部操作码；
+- CFI 解析目前围绕 CFA 规则（`CfaRule`）和 FDE 展开，主要用于调用栈展开，不实现完整的寄存器恢复规则；
+- `.debug_aranges` 有独立解析器，但 Go 二进制通常没有这个节，Go 运行时和 `debug/gosym` 更多使用 pclntab；
+- 压缩节解压函数用于处理原始 section 字节；在正常 ELF 读取路径中，`debug/elf.Section.Data()` 已经会处理 `SHF_COMPRESSED`/`.zdebug`，所以调用方不需要重复解压。
 
-       Adds a test that compares the output of our state machine with the
-       output of the debug_line reader in the standard library and checks that
-       they produce the same output for the debug_line section of grafana as
-       compiled on macOS (which is the most interesting case since it uses cgo
-       and therefore goes through dsymutil).
+### 与 delve 的关系
 
-       ...
-   ```
+delve 的 `pkg/dwarf` 是一个更完整、经过长期打磨的实现，它把 DIE 树、类型、位置表达式、行号表、CFI 都实现了一遍，对理解 Go DWARF 读写很有参考价值。godbgv2 不依赖它，也不整包复用：
 
-总之标准库对调试信息的读取解析支持有限，go、delve都在快速演进中，很明显delve对DWARF的需求是明显比go本身强烈的。delve一开始使用标准库，后面发现有局限性，于是开始自己重写DWARF调试信息的读取解析。当然这个重写的过程中，也有借鉴go标准库中的实现，go编译工具链也有收到delve开发者的DWARF调试信息生成的优化建议，是一个协作、共建的过程。
+- 设计上参考了“按 DWARF 概念拆职责”的方式；
+- 实现上以 DWARF v4 标准章节为依据，在每个文件头写清楚依据的章节；
+- 只实现第8章/第9章真正需要的 API，保持代码量和阅读负担可控。
 
-我们了解到这个程度就可以了，只要Go标准库支持了，delve设计实现就会去向Go标准库靠拢，这个肯定是没问题的。但是Go标准库还没支持的，或者不打算支持的，那就得delve开发者先自己实现、验证，然后再反馈给Go编译工具链开发者，共建的形式来完善。这部分也是一个不断优化的过程，比如现在或者以后会继续向DWARF v5中的优秀特性看齐，这部分处理逻辑还会不断优化。
-
-我们理解这个共建过程就可以了，我们自己实现调试器时，可以参考delve调试器当前的最佳实践来实现。
-
-#### understand delve pkg/dwarf
-
-> 下面是 delve 的参考实现。godbgv2 的 `pkg/dwarf` 会按类似职责自研，不直接依赖这些包；列在这里是为了对照职责划分和实现取舍。
-
-go-delve/delve里面dwarf操作相关的部分主要是在package `pkg/dwarf`中，简单罗列下主要实现了什么。
-
-- pkg/dwarf/util: 该package下有些代码是从go标准库里面copy过来修改的，比如 `pkg/dwarf/util/buf.go`大部分是标准库代码，只做了一点微调。它提供了一些DWARF数据解析需要用到的buffer实现，以及读取LEB128编解码、读取变长编码的数值、读取字符串表中字符串（以null结尾）和编译单元开头的DWARF信息等工具函数。
-
-- pkg/dwarf/dwarfbuilder: 该package提供了一些工具类、工具函数来快速对DWARF信息进行编码，比如向.debug_info中增加编译单元、增加函数、增加变量、增加类型。还有就是往.debug_loc中增加LocEntry信息。
-  go-delve/delve为什么要提供这样的package实现呢？我认为一方面go标准库没有提供这方面信息（工具链cmd/internal/dwarf虽有，前面讲了未纳入标准库、且难copy&paste后复用），对如何使用DWARF调试信息来完善地描述go程序构造等也没有那么高投入，go-delve/delve这里应该也是做了一部分这方面的探索，然后和go开发团队来协作共建的方式。所以这里维护这部分DWARF数据生成逻辑也就理解了。
-
-- pkg/dwarf/frame: 这个package下提供了对.debug_frame、.zdebug_frame的解析。.debug_frame 由 CIE 和 FDE 组成，一个 CIE 可以被多个 FDE 共享。Go 链接器生成的 .debug_frame 是先写一个 CIE，再依次写入各函数的 FDE。对这部分信息，可以使用一个状态机来解析。
-
-- pkg/dwarf/line: 这个package下提供了对.debug_line的解析，之所以自己实现，不用go标准库中的debug/gosym，前面已经提过很多次了，标准库实现只支持纯go代码，cgo代码不支持，缺失了这部分行表数据。之所以也不用标准库debug/dwarf，我认为也是delve的一种实现策略，相对来说，保证了delve实现DWARF解析、调试功能的完备性。
-
-- pkg/dwarf/godwarf: 这里的代码，和go标准库debug/dwarf对比，有很多相似的地方，应该是在标准库基础上修改的。它主要是实现了DWARF信息的读取，并且支持ZLIB解压缩。以及为了支持DWARF v5中新增的.debug_addr增加的代码，.debug_addr有助于简化现有的重定位操作。还提供了对DWARF标准中规定的一些类型信息的读取。也支持.debug_info中DIE的读取解析，为了更方便使用，它将其组织成一棵DIE Tree的形式。
-
-- pkg/dwarf/loclist: 同一个对象在其生命周期内，其位置有可能是会发生变化的，位置列表信息就是用来描述这种情况的。DWARF v2~v4都有这方面的描述，DWARF v5也有改进。
-
-- pkg/dwarf/op: DWARF中定义了很多的操作指令，这个package主要是实现这些指令的操作。
-
-- pkg/dwarf/reader: 在标准库dwarf.Reader上的进一步封装，以实现更加方便的DWARF信息访问。
+这一取舍和 `pkg/dwarf/doc.go` 里的净室声明一致：可以对照语义、验证结果，但不把第三方实现直接搬进 godbgv2。
 
 ### 本节小结
 
-delve 的 `pkg/dwarf` 是我们理解 Go DWARF 读写的重要参考：它把 DIE 树、类型、位置表达式、行号表、CFI 都实现了一遍，代码量和工程细节都很有价值。但 godbgv2 不会直接依赖或整包复用 delve：我们会在标准库 `debug/dwarf` 之上自研 `pkg/dwarf`，只实现第9章真正需要的 API；delve 的代码用于对照语义、验证结果，遇到复杂 corner case 时再回头查。
-
-> 我们开发调试器实际上只需要读，但为了让大家更好理解 DWARF 像 derekparker、aarzilli 大佬们那样能自如地扩展对 Go 新特性的支持、能和 Go 工具链核心团队协作共建，我们也要思考如何用 DWARF 去描述不同的程序构造的问题，所以生成 DWARF 数据咱们也要适当掌握。尽管看上去“枯燥”，枯燥是什么？我在整理这些看上去枯燥的文字的时候，从来没觉得枯燥。
-
-接下来 8.9 我们会用 delve 的 `pkg/dwarf` 做几个对照实验，看看 DWARF 能帮我们拿到哪些信息；第9章在 godbgv2 中实现符号层时，会按需自研 DWARF 读取能力，而不是直接复用 delve 的包。delve 的 `pkg/dwarf` 超过 6500 行，直接搬进来既臃肿，也不符合本书“从零实现”的初衷；我们只保留理解语义、验证实现所必需的部分，真正的实现放在 godbgv2 的 `pkg/dwarf` 里。
+- `pkg/dwarf` 是“标准库负责读原始数据，自研负责解释语义”的分层，不是另起炉灶重写 ELF/DIE 基础层；
+- 它的文件按 DWARF 概念划分：DIE/类型、位置表达式、行号表、CFI、aranges/压缩；
+- `Reader` 把 DIE 流变成可按名称查询的函数/变量/类型，`OpContext` 把位置表达式变成可求值的地址，`LineTable`/`FrameTable` 把行号表和 CFI 变成可直接查询的规则；
+- 具体怎么用这些 API，下一节 8.9 会拿 godbgv2 的真实测试和 walkthrough 一步步走一遍。

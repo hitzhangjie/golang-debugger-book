@@ -1,0 +1,26 @@
+@startuml
+skinparam packageStyle rectangle
+skinparam shadowing false
+left to right direction
+
+package "godbgv2" {
+  [cmd] as cmd
+  [pkg/service] as service
+  [pkg/proc] as proc
+  [pkg/dwarf] as pkgdwarf
+  [pkg/locspec] as locspec
+}
+
+package "Go standard library" {
+  [debug/elf] as elf
+  [debug/dwarf] as stddwarf
+}
+
+cmd --> service
+service --> proc
+proc --> pkgdwarf
+proc --> locspec
+proc --> elf
+proc --> stddwarf
+pkgdwarf --> stddwarf : Data / Entry / Reader
+@enduml
