@@ -12,6 +12,8 @@ go test -v ./pkg/dwarf
 
 测试用的调试目标是 `_fixtures/loop` 等示例程序，测试代码直接打开这些 ELF 文件，读取 `.debug_info`、`.debug_line`、`.debug_frame` 等节。
 
+> 注意：如果检出 `ch8.5.2` 到 `ch8.6` 之间的 tag，整包 `go test ./pkg/dwarf` 会因为 `line_test.go` 引用了这些 tag 尚未实现的 `LineToPC` 而编译失败；复现请使用当前 `master` 或 `ch9.2.12` 之后的 tag，或临时排除该测试/断言。
+
 ### 实验准备：打开 ELF 和 DWARF 数据
 
 `pkg/dwarf` 的测试不会自己解析 ELF，而是复用标准库 `debug/elf` 打开文件，再用 `debug/dwarf` 拿到 DWARF 数据。`reader_test.go` 里的 `openLoop` 是几个实验共用的入口：
@@ -19,7 +21,12 @@ go test -v ./pkg/dwarf
 ```go
 // pkg/dwarf/reader_test.go:10-27（ch8.4.1）
 func openLoop(t *testing.T) (*Reader, func()) {
+	t.Helper()
 	bin := "../../_fixtures/loop"
+	if _, err := exec.LookPath(bin); err != nil {
+		t.Skipf("fixture %s not built, run `make fixtures` first", bin)
+	}
+
 	f, err := elf.Open(bin)
 	if err != nil {
 		t.Fatalf("elf open error: %v", err)
@@ -72,7 +79,7 @@ bt, ok := typ.(*BasicType)
 // bt.Name == "int", bt.ByteSize == 8
 ```
 
-`TestStructType` 还会验证结构体字段和偏移的解析。这个测试在 `loop` fixture 上会因为运行时的 `debug/dwarf.StructField` 类型不在 `loop` 的 DWARF 里而 `Skip`；这恰好说明：**DWARF 里只保留程序实际引用到的类型，测试程序没用到某类型时，链路不会凭空给出结果。**
+`TestStructType` 本意是验证结构体字段和偏移的解析；但 `loop` fixture 的 DWARF 里没有它查找的 Go 标准库 `debug/dwarf.StructField` 类型，所以当前在 `loop` 上直接 `Skip`。这通常也说明：**DWARF 里通常只保留被链接进程序的存活代码引用到的类型，测试程序没用到某类型时，链路不会凭空给出结果。**
 
 ### 实验二：读取变量和位置表达式
 
@@ -166,7 +173,7 @@ file, line, err := lt.LineForPC(uint64(fn.Entry))
 
 这里的 `0x4b3940` 是测试环境里 `main.main` 的入口地址（取决于具体构建和 Go 版本，不应在书里当成固定常量）；能看到行号表有 39157 行记录，`LineForPC` 能把入口 PC 映射到 `loop/main.go` 的第 13 行。这与第 9 章的 `list`、断点位置换算使用的是同一张表。
 
-需要说明一个历史细节：`LineToPC` 是后续 `ch9.2.12` 才补进 `line.go` 的；`ch8.5.2` tag 快照里 `line_test.go` 已经引用了它而实现尚未带入，因此该 tag 的测试不能独立编译，当前 `master` 才能直接跑通。
+需要说明一个历史细节：`LineToPC` 是后续 godbgv2 tag `ch9.2.12` 才补进 `line.go` 的；从 `ch8.5.2` 到 `ch8.6` 的 tag 快照中，`line_test.go` 都已引用它而实现尚未带入，因此这些 tag 的整包测试都不能独立编译。复现请使用 `master` 或 `ch9.2.12` 之后的 tag，或临时排除该测试/断言。
 
 `TestParseLineMultiUnit` 验证 `.debug_line` 里多个编译单元的行号程序可以连续解析；`TestParseLineV5` 还用手工构造的最小 v5 行号表验证目录表/文件表的新格式，期望 `LineForPC(0x1000)` 得到 `/proj/hello.go:12`，并验证 `LineToPC("hello.go", 12)` 能反查到 `0x1000`。
 
@@ -212,6 +219,8 @@ if err != nil {
 ⑥ CFI: CFA = rsp+8
 PASS
 ```
+
+这里的入口地址、CU 数和行号都随 Go 版本、fixture 构建方式变化，正文只是本次运行环境的示例值。
 
 这段走读对应 `ch8.6` 的综合实践 tag。它没有依赖 delve：ELF 读取、DIE 流由标准库完成，类型、行号表、CFI 和查询入口全部是 godbgv2 自己实现的 `pkg/dwarf`。
 
