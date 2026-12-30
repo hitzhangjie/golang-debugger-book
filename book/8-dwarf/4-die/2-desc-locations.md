@@ -196,7 +196,7 @@ func (c *OpContext) Eval(expr []byte) (uint64, error) {
 - 操作码和操作数来自同一段表达式字节流；表达式结束时通常取栈顶，栈为空时则从 `Pieces` 的寄存器片段取值；
 - 运行时所需的值（寄存器、内存、CFA）全部来自 `OpContext`，`Eval` 自身不读进程状态。
 
-本节实现围绕 Go 编译器常见的位置表达式。`Eval` 已经实现的分支包括：常量与地址（`DW_OP_lit0..31`、`DW_OP_const*`、`DW_OP_addr`），寄存器与帧基址（`DW_OP_reg0..31`、`DW_OP_regx`、`DW_OP_breg0..31`、`DW_OP_bregx`、`DW_OP_fbreg`、`DW_OP_call_frame_cfa`），解引用（`DW_OP_deref`），栈操作（`DW_OP_dup`、`DW_OP_drop`、`DW_OP_over`、`DW_OP_pick`、`DW_OP_swap`），算术与逻辑（`DW_OP_plus`、`DW_OP_minus`、`DW_OP_mul`、`DW_OP_plus_uconst`、`DW_OP_shl`、`DW_OP_shr`、`DW_OP_and`），比较与跳转（`DW_OP_eq`、`DW_OP_bra`、`DW_OP_skip`），以及复合位置与值（`DW_OP_piece`、`DW_OP_stack_value`）。未写到的操作码走 `default` 分支，返回 `unsupported DW_OP` 错误。
+本节实现围绕 Go 编译器常见的位置表达式。`Eval` 已经实现的分支包括：常量与地址（`DW_OP_lit0..31`、`DW_OP_const*`、`DW_OP_addr`），寄存器与帧基址（`DW_OP_reg0..31`、`DW_OP_regx`、`DW_OP_breg0..31`、`DW_OP_bregx`、`DW_OP_fbreg`、`DW_OP_call_frame_cfa`），解引用（`DW_OP_deref`），栈操作（`DW_OP_dup`、`DW_OP_drop`、`DW_OP_over`、`DW_OP_pick`、`DW_OP_swap`），算术与逻辑（`DW_OP_plus`、`DW_OP_minus`、`DW_OP_mul`、`DW_OP_plus_uconst`、`DW_OP_shl`、`DW_OP_shr`、`DW_OP_and`），比较与跳转（`DW_OP_eq`、`DW_OP_bra`、`DW_OP_skip`），以及复合位置与值（`DW_OP_piece`、`DW_OP_stack_value`）。未支持的操作码走 `default` 分支，返回 `unsupported DW_OP` 错误。
 
 一次求值的结果有两种形态。内存位置表达式在栈顶给出变量地址，例如 `DW_OP_lit20 DW_OP_lit22 DW_OP_plus` 依次压入 20、22，弹出相加后返回 42；`DW_OP_breg1` 通过 `Regs` 计算寄存器值与偏移之和，`DW_OP_deref` 通过 `Mem` 读取指针指向的内容。寄存器位置表达式 `DW_OP_regN`/`DW_OP_regx` 按 DWARF 语义不向栈上压入地址，而是把寄存器号记入 `Pieces`。表达式结束后，`Eval` 的返回路径分两种情况：栈非空时返回栈顶；栈为空时（例如只有 `DW_OP_regN`/`DW_OP_regx` 的表达式）从 `Pieces` 中取最后一个寄存器片段并返回 `Regs[编号]`。对应代码如下（省略了主循环）：
 
