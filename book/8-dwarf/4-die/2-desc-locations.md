@@ -168,7 +168,7 @@ type Piece struct {
 
 `Regs` 的键是 DWARF 寄存器编号，不是目标机器的寄存器名；`Mem` 是读目标进程内存的回调；`CFA` 是当前栈帧的规范帧地址（Canonical Frame Address）；`Pieces` 记录求值过程中产生的寄存器和复合位置片段。
 
-`Eval` 只接收表达式字节，在内部维护一个操作数栈，并把栈操作封装成 `pop`、`push` 两个闭包：
+`Eval` 只接收表达式字节，在内部维护一个操作数栈，并把栈操作封装成 `pop`、`push` 两个闭包。下面的代码只展示函数开头，省略了 `readByte`、`readUint`、主循环和返回路径：
 
 ```go
 func (c *OpContext) Eval(expr []byte) (uint64, error) {
@@ -186,19 +186,23 @@ func (c *OpContext) Eval(expr []byte) (uint64, error) {
 		return v, nil
 	}
 	push := func(v uint64) { stack = append(stack, v) }
+
+	// ...（省略 readByte、readUint、主循环与返回路径）
 ```
 
 主循环按 `expr` 的顺序读取操作码，再根据操作码读取操作数并操作栈。`readByte`、`readUint` 负责从同一个字节流取操作码和定长整数（小端）；`pkg/dwarf/leb128.go` 的 `readULEB`、`readSLEB` 负责变长整数，`DW_OP_breg*` 的负偏移在 SLEB128 解码时完成符号扩展。求值模型可以概括为：
 
 - 栈元素统一是 `uint64`，运算按 64 位进行；
-- 操作码和操作数来自同一段表达式字节流，表达式结束时取栈顶作为结果；
+- 操作码和操作数来自同一段表达式字节流；表达式结束时通常取栈顶，栈为空时则从 `Pieces` 的寄存器片段取值；
 - 运行时所需的值（寄存器、内存、CFA）全部来自 `OpContext`，`Eval` 自身不读进程状态。
 
-本节实现围绕 Go 编译器常见的位置表达式，未覆盖的操作码会返回错误。常用的分支包括：常量和地址（`DW_OP_lit0..31`、`DW_OP_const*`、`DW_OP_addr`），寄存器与帧基址（`DW_OP_reg0..31`、`DW_OP_regx`、`DW_OP_breg0..31`、`DW_OP_bregx`、`DW_OP_fbreg`、`DW_OP_call_frame_cfa`），解引用（`DW_OP_deref`），算术与逻辑（`DW_OP_plus`、`DW_OP_minus`、`DW_OP_mul`、`DW_OP_plus_uconst`、`DW_OP_shl`、`DW_OP_shr`），比较与跳转（`DW_OP_eq`、`DW_OP_skip`、`DW_OP_bra`），以及复合位置（`DW_OP_piece`）。
+本节实现围绕 Go 编译器常见的位置表达式。`Eval` 已经实现的分支包括：常量与地址（`DW_OP_lit0..31`、`DW_OP_const*`、`DW_OP_addr`），寄存器与帧基址（`DW_OP_reg0..31`、`DW_OP_regx`、`DW_OP_breg0..31`、`DW_OP_bregx`、`DW_OP_fbreg`、`DW_OP_call_frame_cfa`），解引用（`DW_OP_deref`），栈操作（`DW_OP_dup`、`DW_OP_drop`、`DW_OP_over`、`DW_OP_pick`、`DW_OP_swap`），算术与逻辑（`DW_OP_plus`、`DW_OP_minus`、`DW_OP_mul`、`DW_OP_plus_uconst`、`DW_OP_shl`、`DW_OP_shr`、`DW_OP_and`），比较与跳转（`DW_OP_eq`、`DW_OP_bra`、`DW_OP_skip`），以及复合位置与值（`DW_OP_piece`、`DW_OP_stack_value`）。未写到的操作码走 `default` 分支，返回 `unsupported DW_OP` 错误。
 
-一次求值的结果有两种形态。内存位置表达式在栈顶给出变量地址，例如 `DW_OP_lit20 DW_OP_lit22 DW_OP_plus` 依次压入 20、22，弹出相加后返回 42；`DW_OP_breg1` 通过 `Regs` 计算寄存器值与偏移之和，`DW_OP_deref` 通过 `Mem` 读取指针指向的内容。寄存器位置表达式 `DW_OP_regN`/`DW_OP_regx` 按 DWARF 语义不向栈上压入地址，而是把寄存器号记入 `Pieces`；如果表达式结束时栈为空，`Eval` 从 `Pieces` 中取最后一个寄存器片段并返回 `Regs[编号]`：
+一次求值的结果有两种形态。内存位置表达式在栈顶给出变量地址，例如 `DW_OP_lit20 DW_OP_lit22 DW_OP_plus` 依次压入 20、22，弹出相加后返回 42；`DW_OP_breg1` 通过 `Regs` 计算寄存器值与偏移之和，`DW_OP_deref` 通过 `Mem` 读取指针指向的内容。寄存器位置表达式 `DW_OP_regN`/`DW_OP_regx` 按 DWARF 语义不向栈上压入地址，而是把寄存器号记入 `Pieces`。表达式结束后，`Eval` 的返回路径分两种情况：栈非空时返回栈顶；栈为空时（例如只有 `DW_OP_regN`/`DW_OP_regx` 的表达式）从 `Pieces` 中取最后一个寄存器片段并返回 `Regs[编号]`。对应代码如下（省略了主循环）：
 
 ```go
+	// ...（省略主循环）
+
 	if len(stack) == 0 {
 		for i := len(c.Pieces) - 1; i >= 0; i-- {
 			if c.Pieces[i].Kind == 'r' {
@@ -238,9 +242,24 @@ func (l *Loclist) EntryFor(addr uint64) *LoclistEntry {
 }
 ```
 
-每条普通记录由起始地址、结束地址、2 字节小端的表达式长度和表达式字节组成，`[Start, End)` 为左闭右开区间。解析时维护一个 `base`：`(0, 0)` 是列表结束标记；起始地址为全 1 的记录是基址选择项，把它的结束地址记为新的基址，后续条目的起止地址都加上这个基址。解析主体如下：
+每条普通记录由起始地址、结束地址、2 字节小端的表达式长度和表达式字节组成，`[Start, End)` 为左闭右开区间。解析时维护一个 `base`：`(0, 0)` 是列表结束标记；起始地址为全 1 的记录是基址选择项，把它的结束地址记为新的基址，后续条目的起止地址都加上这个基址。完整实现如下：
 
 ```go
+func ParseLoclist(data []byte, addrSize int) (*Loclist, error) {
+	l := &Loclist{}
+
+	readAddr := func() (uint64, bool, error) {
+		if len(data) < addrSize {
+			return 0, false, fmt.Errorf("unexpected end of loclist")
+		}
+		var v uint64
+		for i := 0; i < addrSize; i++ {
+			v |= uint64(data[i]) << (8 * i)
+		}
+		data = data[addrSize:]
+		return v, true, nil
+	}
+
 	var base uint64
 	for {
 		start, ok, err := readAddr()
@@ -259,6 +278,7 @@ func (l *Loclist) EntryFor(addr uint64) *LoclistEntry {
 			break // 列表结束标记
 		}
 		if start == ^uint64(0) {
+			// 基址选择项（DWARF v4 §2.6.2）
 			base = end
 			continue
 		}
@@ -278,6 +298,8 @@ func (l *Loclist) EntryFor(addr uint64) *LoclistEntry {
 		})
 		data = data[exprLen:]
 	}
+	return l, nil
+}
 ```
 
 `readAddr` 按 `addrSize` 字节小端读取地址；变量打印传入 8。`EntryFor` 从前往后线性扫描，返回第一个覆盖 `addr` 的记录，找不到返回 `nil`；`Entries` 返回全部条目，`Expr` 是输入数据上的切片。
@@ -317,9 +339,11 @@ func (l *Loclist) EntryFor(addr uint64) *LoclistEntry {
 	}
 ```
 
-求值结果的分流如下：
+第 5、6 步对应的代码如下（前面的类型读取、CFA 与帧基址准备省略）：
 
 ```go
+	// ...（省略类型读取、CFA 与帧基址计算）
+
 	ctx := &godbgdwarf.OpContext{Regs: dregs, Mem: t.readTargetMemory, CFA: cfa}
 	value, err := ctx.Eval(expr)
 	if err != nil {
