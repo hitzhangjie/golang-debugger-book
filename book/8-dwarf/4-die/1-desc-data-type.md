@@ -217,11 +217,11 @@ func main() {
 
 ### godbgv2 设计实现
 
-前面几节讲的是 DWARF 规范如何描述类型。把规范落到代码里，godbgv2 的做法是在标准库 `debug/dwarf` 已经解析出的 DIE 流之上，再实现一层查询和类型建模。本节代码对应 godbgv2 的 tag `ch8.4.1`。
+前面几节讲的是 DWARF 规范如何描述类型。放到 DIE 树里看，编译单元、函数、变量和类型定义都是 DIE，它们共同描述程序的调试信息。godbgv2 在标准库 `debug/dwarf` 已经解析出的 DIE 流之上实现 `Reader`，既负责定位这些 DIE，也负责把类型 DIE 解释成类型模型。本节代码对应 godbgv2 的 tag `ch8.4.1`。
 
-#### Reader 与 DIE 树
+#### Reader 的方法集合与 DIE 树
 
-`pkg/dwarf.Reader` 只有一个字段：
+`pkg/dwarf` 的 `Reader` 只有一个字段：
 
 ```go
 // pkg/dwarf/reader.go
@@ -237,9 +237,24 @@ func NewReader(d *stddwarf.Data) *Reader {
 
 `stddwarf` 是 `debug/dwarf` 的导入别名。`Reader` 保存的是 `*stddwarf.Data`，不是 `*stddwarf.Reader`；`Data` 里装着解析后的各个调试节。godbgv2 的 `NewReader` 不负责打开 ELF，也不负责解码 DIE，只是把标准库已经准备好的数据包一层。调用方先用 `elf.Open` 打开目标文件，再由 `f.DWARF()` 得到 `*stddwarf.Data`，最后传给 `NewReader`。
 
-标准库的 `debug/dwarf.Data` 提供了 `Reader()`，返回一个从 `.debug_info` 顺序读取 DIE 的游标。`CompileUnits` 用这个游标把顶层条目扫一遍，收集 `DW_TAG_compile_unit`。godbgv2 的每个查询都会新建一个标准库 Reader，再用 `Seek` 定位到 CU 或 DIE 的偏移，这样查询之间不会互相影响游标位置。
+`Reader` 的公开方法分两组：前四个负责在 DIE 树中定位条目，后两个负责把类型 DIE 解析成类型模型（tag `ch8.4.1`）。
 
-职责划分可以概括为：标准库负责调试节的读取和 DIE/属性的二进制解码，`pkg/dwarf.Reader` 负责按名称查找、遍历 DIE 树，以及把 DIE 解释成 godbgv2 自己的类型模型。`pkg/dwarf/doc.go` 的包注释也说明，`pkg/dwarf` 复用标准库的 DIE 流与属性解码，类型模型等语义层为自研实现。
+| 方法 | 返回 | 作用 |
+| :--- | :--- | :--- |
+| `CompileUnits()` | `[]*stddwarf.Entry` | 顺序扫描 `.debug_info`，返回所有编译单元 DIE（`DW_TAG_compile_unit`） |
+| `FindFunction(name)` | `*stddwarf.Entry` | 在所有编译单元的 DIE 树中按 `DW_AT_name` 查找函数 DIE（`DW_TAG_subprogram`） |
+| `FindVariable(fnName, varName)` | `*stddwarf.Entry` | 先按名字找到函数，再在函数 DIE 的子树中查找局部变量 DIE（`DW_TAG_variable`） |
+| `FindType(name)` | `*stddwarf.Entry` | 在所有编译单元的 DIE 树中按 `DW_AT_name` 查找类型 DIE |
+| `TypeFromDIE(entry)` | `(Type, error)` | 按 `entry.Tag` 把类型 DIE 构造为 `BasicType`/`PointerType`/`StructType`/`ArrayType` 等类型模型 |
+| `TypeOfEntry(entry)` | `(Type, error)` | 沿 DIE 的 `DW_AT_type` 属性找到类型 DIE，再返回其类型模型 |
+
+前四个方法返回的是 DIE 本身，而不是已经解释好的语义对象；后两个方法再把类型 DIE（或 `DW_AT_type` 引用的类型）转成类型模型。编译单元、函数、变量和类型在 Reader 里先统一成 DIE，类型语义再按需继续解析。
+
+标准库的 `debug/dwarf.Data` 提供了 `Reader()`，返回一个从 `.debug_info` 顺序读取 DIE 的游标。`CompileUnits` 用这个游标顺序扫描 `.debug_info` 流，收集 `DW_TAG_compile_unit`。`FindFunction` 和 `FindType` 先用 `CompileUnits` 拿到 CU 列表，再为每个要检查的 CU 新建标准库 Reader，用 `Seek` 定位到 CU 的偏移；`FindVariable` 先调用 `FindFunction` 找到函数 DIE，再新建 Reader 在函数子树中扫描。每次进入 DIE 树遍历时都新建 Reader，查询之间就不会互相影响游标位置。
+
+职责划分可以概括为：标准库负责调试节的读取和 DIE/属性的二进制解码，`pkg/dwarf` 的 `Reader` 负责按名称查找、遍历 DIE 树，以及把 DIE 解释成 godbgv2 自己的类型模型。`pkg/dwarf/doc.go` 的包注释也说明，`pkg/dwarf` 复用标准库的 DIE 流与属性解码，类型模型等语义层为自研实现。
+
+本节聚焦类型：下面完整展开 `FindType`、`TypeFromDIE` 和 `TypeOfEntry`，编译单元、函数、变量这三个查询不再逐段贴代码。它们的实现都在 tag `ch8.4.1` 的 `pkg/dwarf/reader.go` 和 `pkg/dwarf/type.go` 中，沿着“取编译单元列表 → 新建标准库 Reader → `Seek` 定位 → `walkEntry` 遍历子树”这条主线阅读即可；8.4.3 还会在此基础上展开函数遍历与内联子程序。
 
 以 `FindType` 为例，它先遍历所有 CU，然后在每个 CU 的 DIE 树里找标签是类型、且 `DW_AT_name` 等于目标名称的条目：
 
@@ -458,7 +473,7 @@ func (r *Reader) typeOfAttr(entry *stddwarf.Entry, attr stddwarf.Attr) (Type, er
 
 `变量 DIE --DW_AT_type(Offset)--> typeOfAttr --Seek/Next--> 类型 DIE --Tag--> TypeFromDIE --> BasicType/PointerType/StructType/ArrayType`
 
-其中 `BasicType` 是叶子；`PointerType`、`StructType`、`ArrayType` 的分支还会继续通过 `typeOfAttr` 递归，所以正常解析时复合类型最终都会落到 `BasicType`（或 typedef 背后的类型）上。几个入口的职责可以对照着看：
+其中 `BasicType` 是叶子；`PointerType`、`StructType`、`ArrayType` 的分支还会继续通过 `typeOfAttr` 递归，所以正常解析时复合类型最终都会落到 `BasicType`（或 typedef 背后的类型）上。类型查询与解析的入口可以对照着看：
 
 | 调用 | 输入 | 作用 |
 | :--- | :--- | :--- |
