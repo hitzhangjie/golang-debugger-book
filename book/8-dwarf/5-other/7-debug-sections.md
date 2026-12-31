@@ -65,9 +65,9 @@ DWARF v5 对 section 的划分做了调整，比如废弃 `.debug_types`，用 `
 
 > ps：可视化浏览 DWARF 的工具也有不少，但维护状态和安装体验参差不齐，这也是我自己写 dwarfviewer 的原因。
 
-### godbgv2 现状
+### godbgv2 实现现状
 
-godbgv2 当前没有独立的 ELF debug section 解析实现，`ch8.5.7` 同样是一个空占位 tag。实际链路中，ELF 节的读取和压缩节处理由标准库 `debug/elf.Section.Data` 完成，`.debug_info` 的 DIE 流交给 `debug/dwarf.Data`，行号表/CFI 等再交给 `pkg/dwarf` 解析，分工见 8.7、8.8。
+godbgv2 对 ELF 调试节的读取主要交给标准库 `debug/elf`：`Section.Data()` 负责节数据读取和压缩节处理，`.debug_info` 的 DIE 流交给 `debug/dwarf.Data`，行号表/CFI 等再由 `pkg/dwarf` 解析，分工见 8.7、8.8。
 
 ### 本节小结
 

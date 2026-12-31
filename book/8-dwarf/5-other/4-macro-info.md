@@ -87,9 +87,9 @@ readelf 的文本转储不打印结束序列的类型码 0。`readelf -x .debug_
 
 从 DWARF v5 起，宏信息改存于更紧凑的 `.debug_macro`，编译单元用 `DW_AT_macros` 指向它。v5 的条目格式与本节不同，这里不展开。
 
-### godbgv2 现状
+### godbgv2 实现现状
 
-godbgv2 当前没有实现 `.debug_macinfo` / `.debug_macro` 的解析。`ch8.5.4` 这个 tag 对应的是一个空占位提交（提交信息里标注了“占位”），所以本节保留 DWARF 标准的原理说明，不演示 godbgv2 的宏解析代码。Go 本身也没有 C 风格的宏，开发 Go 调试器时不需要处理这部分。
+godbgv2 当前没有实现 `.debug_macinfo` / `.debug_macro` 的解析，本节只介绍 DWARF 标准中的宏信息。Go 没有 C 风格的宏，开发 Go 调试器时不需要处理这部分。
 
 ### 本节小结
 
