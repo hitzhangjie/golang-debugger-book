@@ -166,11 +166,11 @@ type Client interface {
 
 ### 示例代码
 
-前面的接口清单说明了 Service 层“要提供什么”。下面接着看“一次调用怎样跨过前后端边界”：先把 `api.Client` 的方法映射成 RPC 方法，再在 `net.Pipe` 上装配出本地调试的客户端和服务端。`api.Client` 的契约定稿见 godbgv2 的 tag `ch9.1.3`；JSON-RPC 传输和本地装配代码在 `pkg/service/rpc`、`pkg/service/listenerpipe.go`、`pkg/service/wire.go` 中。一次调用从命令到停止响应的完整时序放到 9.2.01 展开。
+前面的接口清单说明了 Service 层“要提供什么”。下面接着看一次调用怎样跨过前后端边界：先把 `api.Client` 的方法映射成 RPC 方法，再在 `net.Pipe` 上装配出本地调试的客户端和服务端。`api.Client` 的契约定稿见 godbgv2 的 tag `ch9.1.3`；JSON-RPC 传输和本地装配相关的代码，分别位于 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`。至于一次调用从命令发出到停止响应的完整时序，我们放到 9.2.01 再展开介绍。
 
 #### 从契约方法到 RPC 方法
 
-每个契约方法在 RPC 层都有一对具体的请求、应答类型。服务端方法接收请求、调用门面、把结果写进应答；客户端方法装好请求、发起调用、拆出应答。`net/rpc` 对服务端方法签名的要求，在这里正好和“一次请求对应一个结果”的契约一致。
+每个契约方法在 RPC 层都对应一对具体的请求类型和应答类型。服务端方法在收到请求之后，会调用后端门面完成实际处理，再把得到的结果写入应答；客户端方法则会先准备好请求，再发起 RPC 调用，并在调用结束之后从应答中取出结果。`net/rpc` 对服务端方法签名的要求，在这里正好和“一次请求对应一个结果”的契约是一致的。
 
 ```go
 // pkg/service/rpc/server.go
@@ -198,9 +198,9 @@ func (s *serverImpl) Continue(args *ContinueArgs, reply *ContinueReply) error {
 }
 ```
 
-`RegisterName("Debugger", ...)` 把服务的对外名字固定为 `Debugger`，客户端看到的完整方法名就是 `Debugger.Continue`。实现类 `serverImpl` 改成别的名字、挪到别的包，都不会改变线协议。`Continue` 方法本身没有调试逻辑，它只是把请求转给 `debugger.Debugger`，再把返回的停止信息放进应答；服务端仍然只通过门面访问目标进程。
+`RegisterName("Debugger", ...)` 把服务对外的名字固定为 `Debugger`，因此客户端看到的完整方法名就是 `Debugger.Continue`。即便把实现类型 `serverImpl` 改成别的名字，或者把它挪到别的包里，客户端与服务端之间约定的方法名以及请求、应答格式也不会因此改变。`Continue` 方法本身并不包含调试逻辑，它只是把请求转给 `debugger.Debugger`，再把返回的停止信息放进应答；服务端仍然只通过门面去访问目标进程。
 
-客户端一侧是对应的薄封装：
+客户端一侧则是与之对应的一层封装，用来把 RPC 调用还原成契约方法：
 
 ```go
 // pkg/service/rpc/client.go
@@ -218,11 +218,11 @@ func ServeConn(server *rpc.Server, conn io.ReadWriteCloser) {
 }
 ```
 
-`Continue` 客户端把请求和应答都包装成普通结构体，调用结束后把应答中的 `Stop` 拆出来。错误通过 `Call` 的返回值交给上层，数据通过应答结构体回来，命令层看到的仍然是 `api.Client` 的方法签名。`ServeConn` 使用标准库的 `net/rpc/jsonrpc` 编解码器，所以服务端在 TCP 和 `net.Pipe` 上使用的是同一套 JSON-RPC 处理方式，不会退回到 `net/rpc` 默认的 Gob。
+客户端的 `Continue` 方法把请求和应答都包装成普通的结构体，并在调用结束之后从应答中取出 `Stop`。调用过程中如果出现错误，会通过 `Call` 的返回值交给上层；真正的数据则通过应答结构体返回。这样一来，命令层看到的仍然是 `api.Client` 上的方法签名。`ServeConn` 使用的是标准库 `net/rpc/jsonrpc` 提供的编解码器，因此服务端无论是运行在 TCP 上，还是运行在 `net.Pipe` 上，用的都是同一套 JSON-RPC 处理方式，不会退回到 `net/rpc` 默认的 Gob 编码。
 
 #### 在 net.Pipe 上补一个 Listener
 
-本地调试的问题在于 `net.Pipe()` 直接给出两个已连接的 `net.Conn`，没有等待连接的 `Accept` 步骤。godbgv2 用 `listenerPipe` 补上 `net.Listener` 接口；它只预置一条连接，正好对应一个调试会话。代码里这个类型叫 `listenerPipe`，也就是前面所说的 preConnectedListener。
+本地调试时会遇到一个问题：`net.Pipe()` 会直接给出两个已经连接好的 `net.Conn`，中间并没有等待连接的 `Accept` 步骤。为了补上这一点，godbgv2 用 `listenerPipe` 实现了 `net.Listener` 接口；它只预先放入一条连接，正好对应一个调试会话。代码里这个类型的名字是 `listenerPipe`，也就是前面所说的 `preConnectedListener`。
 
 ```go
 // pkg/service/listenerpipe.go
@@ -268,11 +268,11 @@ func NewListenerPipe() (net.Listener, net.Conn, error) {
 }
 ```
 
-`ch` 的容量是 1，构造函数在返回前就把服务端那条连接放进去，`Accept` 随后取走即可。`Close` 关闭的是 `once`，并且用 `select` 保证重复关闭不会 panic；`Accept` 同时等 `ch` 和 `once`，因此既能在连接就绪时返回，也能在 listener 关闭后返回错误。`net.Pipe` 本身没有内核缓冲，一次写要等对端读，但 JSON-RPC 本来就是请求—应答模型，服务端按连接顺序处理请求，这里不需要再加缓冲逻辑。
+`ch` 的容量是 1，构造函数在返回之前就把服务端那一端的连接放了进去，随后 `Accept` 只要从中取出这条连接即可。`Close` 关闭的是 `once` 这个通道，并且通过 `select` 保证重复关闭时不会引发 panic；`Accept` 则会同时等待 `ch` 和 `once`，因此既能在连接已经就绪时把连接返回出去，也能在 listener 被关闭之后返回错误。`net.Pipe` 本身没有内核缓冲，一次写入需要等到对端读取之后才能完成；不过 JSON-RPC 本来就是请求—应答模型，服务端会按连接上的顺序处理请求，所以这里并不需要再额外加上缓冲逻辑。
 
 #### 把两端装配起来
 
-远程和本地的区别只留在连接建立这一步。远程用 `jsonrpc.Dial` 连 TCP，本地用 `NewListenerPipe` 得到客户端连接；两条路径最后都调用 `rpc.NewClientFrom`，拿到同一个 `api.Client` 类型。
+远程调试和本地调试的区别，只留在连接建立这一步。远程调试通过 `rpc.DialJSONRPC` 连接 TCP 上的调试服务，本地调试则通过 `NewListenerPipe` 得到客户端这一端的连接；两条路径最后都会调用 `rpc.NewClientFrom`，从而拿到同一个 `api.Client` 类型。
 
 ```go
 // pkg/service/wire.go
@@ -298,7 +298,7 @@ func WireRemote(addr string) (api.Client, error) {
 }
 ```
 
-`WireLocal` 里的 `rpc.Accept` 会阻塞在 `Accept` 上，所以放到 goroutine 中运行；`listenerPipe` 只预置一条连接，服务端只会处理这一条连接。`WireRemote` 不创建服务端，只把远程地址交给 `jsonrpc.Dial`。这样，后端进程控制和前端命令展示之间始终隔着 Service 层：本地模式虽然不经过网络，仍然完整经过 JSON 编解码和 RPC 方法调用。
+`WireLocal` 里的 `rpc.Accept` 会阻塞在 `Accept` 上等待连接，所以需要放到 goroutine 中去运行；由于 `listenerPipe` 只预先放入了一条连接，服务端最终也只会处理这一条连接。`WireRemote` 并不在本地创建服务端，它只是把远程地址交给 `rpc.DialJSONRPC`，由后者去连接远端的调试服务。这样一来，后端的进程控制和前端的命令展示之间始终隔着 Service 层：本地模式虽然不经过网络，但仍然会完整地经过 JSON 编解码和 RPC 方法调用。
 
 ### 本节小结
 
