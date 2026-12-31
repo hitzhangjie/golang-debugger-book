@@ -7,7 +7,7 @@
 
 ### Service层要解决的问题
 
-Service 层要回答的问题，可以归纳为以下几个方面：
+Service 层要解决的问题，可以归纳为以下几个方面：
 
 1. 通信方式：本地调试和远程调试下，前后端分别如何通信，能否共用一套机制；
 2. 接口形态：调试动作怎样收敛成统一的 API 调用，让本地调试与远程调试只在底层连接上有差别；
@@ -24,40 +24,37 @@ Service 层要回答的问题，可以归纳为以下几个方面：
 <img alt="service-jsonrpc" src="assets/service-jsonrpc.png" />
 </p>
 
-RPC 是 client/server 架构设计中常见的一种通讯模式，它的理念是让 client 端能够像本地方法调用一样来完成对服务端同名接口处理函数的请求，底层的服务发现、频控、熔断、序列化、编解码、网络通讯等细节全部在桩代码以及更底层的框架中予以解决。
+RPC 是 client/server 架构设计中常见的一种通讯模式，它的理念是让 client 端能够像调用本地方法一样来完成对服务端同名接口处理函数的请求，底层的服务发现、频控、熔断、序列化、编解码、网络通讯等细节全部在桩代码以及更底层的框架中予以解决。后续如果需要，也可以在这一层自然地加上 telemetry 遥测、interceptors 拦截器等框架层能力。
 
-我们希望让调试器前后端通过 RPC 方式来通讯。RPC 的通信模式更简单，客户端编码也更简单，可理解性和可维护性更好。后续如果需要，还可以在这一层自然地加上 telemetry 遥测，或者在 RPC 调用前后加上 interceptors 拦截器。实现上直接使用 Go 标准库提供的 JSON-RPC 支持即可。当然了，如果 client、server 运行在相同 host 上时，也可以考虑基于 UnixConn 进行通信。
+对调试器前后端来说，通过 RPC 方式来通讯，通信模式更简单，客户端编码也更简单，整体的可理解性和可维护性也更好。实现上直接使用 Go 标准库提供的 JSON-RPC 支持即可；当然，如果 client、server 运行在相同 host 上时，也可以考虑基于 UnixConn 进行通信。
 
 JSON-RPC 与语言无关。`net/rpc` 默认使用的 Gob 是 Go 专用编码，其他语言客户端通常不能直接解码；如果以后可能有 IDE 或其他语言客户端连接调试服务，JSON-RPC 更合适。
 
 > 在本书配套的调试器实现 demo 中，网络通讯、RPC 是实现前后端分离式架构的基础。作者假定读者朋友已经掌握了 RPC 相关的知识，因此不会在本书正文部分对相关内容进行大篇幅的介绍。如您对相关内容感兴趣，可以自行从网络上检索相关资料。
 
-### 本地调试：JSON-RPC over net.Pipe
+### 本地调试：JSON-RPC over pipe
 
-本地调试时调试器前后端该如何通讯呢？我们熟知的进程间通信手段有很多，比如 pipe、fifo、shm 等。而在 go 程序中，goroutines 之间通讯广泛采用通信串行处理的思想（Communicating Sequential Processes，简称 CSP），即通过 chan 通信。
+本地调试时调试器前后端该如何通讯呢？我们熟知的进程间通信手段有很多，比如 Linux 提供的 pipe、fifo、shm 等。其中管道（pipe）允许两个进程以类似读写文件的方式来交换数据，是一种简单直接的通信方式。
 
-Go 标准库的 `net.Pipe()` 会准备好一条全双工的管道，并返回两个 `net.Conn`。这样就可以通过 `net.Conn` 的 Read、Write，像进行网络操作一样，实现同一进程内的全双工通信。
-
-所以从设计图上来看，通过 `net.Pipe` 进行通信，与通过 JSON-RPC 通讯时的差异并不是很明显。具体差异主要体现在，它不走网络。这样统一于 `net.Conn` 的通信操作，使得我们在编码实现调试器前后端通讯时会更清晰简洁。本地调试同样走 JSON-RPC，只是底层连接换成了 `net.Pipe`。
+Go 标准库的 `net.Pipe()` 同样提供了一条全双工的管道，并返回两个 `net.Conn`。通过 `net.Conn` 的 Read、Write，就可以像进行网络操作一样，实现同一进程内的全双工通信。
 
 <p align="center">
 <img alt="service-pipelistener" src="assets/service-pipelistener.png" />
 </p>
 
-然后，我们需要再考虑下面几个问题，`net.Pipe()` 虽然返回了 `net.Conn` 供我们进行全双工通信，但是：
+从图中可以看到，JSON-RPC over pipe 沿用了与前面 JSON-RPC over network 相同的 RPC 通信架构：client 与 server 的 RPC stub、JSON 编解码、`net.Conn` 接口等都没有变化，区别只在于最底层承载通信的 `net.Conn` 由 `net.TCPConn` 换成了 `net.Pipe()` 返回的管道，也就是通信媒介从网络变成了管道。
 
-- 服务端往往是先创建 `net.Listener` 然后 Accept 客户端连接请求才能创建 `net.Conn`；
+因此我们希望在这样的架构下，将基于网络和基于管道的 RPC 通信在编码层面尽可能地统一，让差异只存在于网络通信这一部分（即媒介是走网络还是走管道），其他部分完全一致，不需要写两套不同的代码。
 
-  我们可以创建一个实现了 `net.Listener` 接口的新类型 `preConnectedListener`，其内部保存 `net.Pipe()` 返回的一个 `net.Conn`，每当调用 Accept 的时候直接返回该保存的 `net.Conn` 即可。
-- 客户端往往是通过 `net.Dial` 然后才能创建 `net.Conn`；
+要达到这一点，先看正常的网络通信：服务端和客户端遵循一套固定的模式，服务端先调用 `net.Listen` 得到 `net.Listener`，再调用 `Accept` 等待并接受连接，从而得到 `net.Conn`；客户端则通过 `net.Dial` 主动发起连接，同样得到 `net.Conn`。此后双方都只面对 `net.Conn` 进行读写。
 
-  `net.Pipe()` 返回的另一个 Conn 作为 client 的 `net.Conn`，client 就不用 `net.Dial` 来创建连接了。
+而 `net.Pipe()` 虽然直接返回了可供读写的 `net.Conn`，但它本身只是两个已经连好的端点，并没有经过“监听—接受”和“拨号—连接”的过程。为了让本地调试的连接也能以同样的方式提供，就需要在 `net.Pipe()` 之上做一点包装：定义一个新的类型来适配服务端的 `net.Listener` 接口，即 `preConnectedListener`，其内部保存 `net.Pipe()` 返回的一端 `net.Conn`，每次调用 `Accept` 时直接返回这个已经建立好的连接；另一端则直接作为客户端的 `net.Conn`，客户端也就无需再调用 `net.Dial`。需要说明的是，这里只支持这一条预建连接，并不像网络通信那样能通过多次 `Accept`、`net.Dial` 建立多条连接：管道是面向流的， 如果是有多方读写统一端会导致数据读写错乱。
 
-这样，当本地调试时，我们就不通过 `net.Listen(network, address)`，而是通过实现了 `net.Listener` 的 `preConnectedListener` 来完成连接建立。本地调试和远程调试由此共用同一套连接与 RPC 通信架构。
+这样，本地调试虽然不走 `net.Listen(network, address)`，但服务端仍然通过 `Listener.Accept` 拿到连接，客户端也仍然持有一个 `net.Conn`，后续的 JSON-RPC 编解码与请求处理完全一致。远程调试和本地调试的差异收敛到连接的建立方式上，两边由此共用同一套连接与 RPC 通信架构。
 
 ### 有哪些RPC要支持
 
-前端 UI 层设计中我们列出了一些调试命令，包括启动调试的一些子命令 `attach`、`exec`、`debug`，还有一些调试会话中的交互式命令 `break`、`continue`、`step`、`print`。这些调试命令执行时，调试器前端会调用对应的调试器后端的 1 个 API 接口或者多个相关的 API 接口，来请求调试器后端完成响应处理。
+前端 UI 层设计中我们列出了一些调试命令，包括启动调试的一些子命令 `attach`、`exec`、`debug`，还有一些调试会话中的交互式命令 `break`、`continue`、`step`、`print`。这些调试命令执行时，调试器前端会调用对应的调试器后端的 1 个 或者多个相关的 API 接口，来请求调试器后端完成处理、获得 响应。
 
 Service 层把这些能力收敛成一组前后端约定。前端接收并执行某个调试命令时，调用其中 1 个或者多个方法，并结合一些前端的计算、转换、展示，最终实现该调试命令。
 
@@ -65,7 +62,8 @@ godbgv2 的 `api.Client` 定义了会话管理、线程与寄存器控制、内�
 
 ```go
 type Client interface {
-	// 会话管理
+	//---------------------- 会话管理 ------------------------//
+
 	// Launch 启动并跟踪进程
 	Launch(kind Kind, cmd string, args []string, opts *LaunchOptions) (int, error)
 	// Attach 附加到已运行进程
@@ -78,7 +76,8 @@ type Client interface {
 	Kill() error
   	...
 
-	// 线程与寄存器
+	//---------------------- 线程与寄存器 ------------------------//
+
 	// CurrentThread 返回当前线程
 	CurrentThread() (int, error)
 	// Threads 返回全部线程
@@ -91,14 +90,16 @@ type Client interface {
 	WriteRegs(tid int, regs *Registers) error
   	...
 
-	// 内存
+	//---------------------- 内存读写 ---------------------------//
+
 	// ReadMemory 读取目标进程内存
 	ReadMemory(addr uint64, size int) ([]byte, error)
 	// WriteMemory 写入目标进程内存
 	WriteMemory(addr uint64, data []byte) error
   	...
 
-	// 反汇编
+	//----------------------- 反汇编 ---------------------------//
+
 	// CurrentPC 返回当前 PC
 	CurrentPC() (uint64, error)
 	// Disassemble 反汇编指定地址附近的指令
@@ -107,7 +108,8 @@ type Client interface {
 	DisassembleWithBreakpointCleared(addr, max uint64, syntax string) ([]AsmInstruction, error)
   	...
 
-	// 断点
+	//------------------------ 断点控制 ------------------------//
+
 	// AddBreakpoint 在指定地址添加断点
 	AddBreakpoint(addr uint64) (*Breakpoint, error)
 	// CreateBreakpoint 按位置描述创建断点
@@ -124,7 +126,8 @@ type Client interface {
 	Watch(addr uint64, mode string) (*Watchpoint, error)
 	...
 
-	// 执行控制
+	//------------------------ 执行控制 ------------------------//
+
 	// Step 单步执行
 	Step(tid int) error
 	// Continue 继续执行
@@ -139,7 +142,8 @@ type Client interface {
 	Call(name string, args []int64) (*CallResult, error)
 	...
 
-	// 符号层
+    //------------------------ 符号层转换 ------------------------//
+
 	// ListFunctions 列出全部函数
 	ListFunctions() ([]Function, error)
 	// FindFunction 按名称查找函数
@@ -162,6 +166,6 @@ type Client interface {
 
 ### 本节小结
 
-本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的 RPC 能力分组，换言之我们接下来的任务就是在前后端去实现这些 RPC 接口。
+本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的代表性的 RPC 接口，换言之我们接下来的任务就是在前后端去实现这些 RPC 接口。
 
-下一节我们介绍后端符号层设计，讲调试器后端如何利用 DWARF 调试信息，建立起指令地址与源码层面视图之间的转换关系。第 8 章已经系统介绍过 DWARF 调试信息标准，以及 Go 中如何读取、解析和应用这些信息。接下来我们就来看看，在符号级调试器的整体架构中如何设计符号层——有了它，机器视图与源码视图之间就有了桥梁。
+下一节我们介绍后端符号层设计， 介绍调试器后端如何利用 DWARF 调试信息，建立起指令地址与源码层面视图之间的转换关系。第 8 章已经系统介绍过 DWARF 调试信息标准，以及 Go 中如何读取、解析和应用这些信息。接下来我们就来看看，在符号级调试器的整体架构中如何设计符号层——有了它，机器视图与源码视图之间就有了桥梁。
