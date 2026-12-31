@@ -164,6 +164,142 @@ type Client interface {
 
 您可能会略感惊讶，怎么需要这么多接口？如果我们是做个玩具，那它会相对来说比较简单，要实现的接口也会比较少。但如果我们是做个达到可用水准的工具，肯定就没那么简单了。上述接口还只是我们示例工程 godbgv2 为了演示最核心的调试能力所必须支持的接口。如果要实现 delve 那样更加完备的调试能力，需要扩展支持的能力就更多了。
 
+### 示例代码
+
+前面的接口清单说明了 Service 层“要提供什么”。下面接着看“一次调用怎样跨过前后端边界”：先把 `api.Client` 的方法映射成 RPC 方法，再在 `net.Pipe` 上装配出本地调试的客户端和服务端。`api.Client` 的契约定稿见 godbgv2 的 tag `ch9.1.3`；JSON-RPC 传输和本地装配代码在 `pkg/service/rpc`、`pkg/service/listenerpipe.go`、`pkg/service/wire.go` 中。一次调用从命令到停止响应的完整时序放到 9.2.01 展开。
+
+#### 从契约方法到 RPC 方法
+
+每个契约方法在 RPC 层都有一对具体的请求、应答类型。服务端方法接收请求、调用门面、把结果写进应答；客户端方法装好请求、发起调用、拆出应答。`net/rpc` 对服务端方法签名的要求，在这里正好和“一次请求对应一个结果”的契约一致。
+
+```go
+// pkg/service/rpc/server.go
+
+type ContinueArgs struct{}
+
+type ContinueReply struct{ Stop *api.StopInfo }
+
+type serverImpl struct {
+	dbg *debugger.Debugger
+}
+
+func NewServer(dbg *debugger.Debugger) *rpc.Server {
+	s := rpc.NewServer()
+	if err := s.RegisterName("Debugger", &serverImpl{dbg: dbg}); err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func (s *serverImpl) Continue(args *ContinueArgs, reply *ContinueReply) error {
+	stop, err := s.dbg.Continue()
+	reply.Stop = stop
+	return err
+}
+```
+
+`RegisterName("Debugger", ...)` 把服务的对外名字固定为 `Debugger`，客户端看到的完整方法名就是 `Debugger.Continue`。实现类 `serverImpl` 改成别的名字、挪到别的包，都不会改变线协议。`Continue` 方法本身没有调试逻辑，它只是把请求转给 `debugger.Debugger`，再把返回的停止信息放进应答；服务端仍然只通过门面访问目标进程。
+
+客户端一侧是对应的薄封装：
+
+```go
+// pkg/service/rpc/client.go
+
+func (c *Client) Continue() (*api.StopInfo, error) {
+	var reply ContinueReply
+	err := c.c.Call("Debugger.Continue", &ContinueArgs{}, &reply)
+	return reply.Stop, err
+}
+
+// pkg/service/rpc/codec.go
+
+func ServeConn(server *rpc.Server, conn io.ReadWriteCloser) {
+	server.ServeCodec(jsonrpc.NewServerCodec(conn))
+}
+```
+
+`Continue` 客户端把请求和应答都包装成普通结构体，调用结束后把应答中的 `Stop` 拆出来。错误通过 `Call` 的返回值交给上层，数据通过应答结构体回来，命令层看到的仍然是 `api.Client` 的方法签名。`ServeConn` 使用标准库的 `net/rpc/jsonrpc` 编解码器，所以服务端在 TCP 和 `net.Pipe` 上使用的是同一套 JSON-RPC 处理方式，不会退回到 `net/rpc` 默认的 Gob。
+
+#### 在 net.Pipe 上补一个 Listener
+
+本地调试的问题在于 `net.Pipe()` 直接给出两个已连接的 `net.Conn`，没有等待连接的 `Accept` 步骤。godbgv2 用 `listenerPipe` 补上 `net.Listener` 接口；它只预置一条连接，正好对应一个调试会话。代码里这个类型叫 `listenerPipe`，也就是前面所说的 preConnectedListener。
+
+```go
+// pkg/service/listenerpipe.go
+
+type listenerPipe struct {
+	ch   chan net.Conn
+	once chan struct{}
+}
+
+func (l *listenerPipe) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.once:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *listenerPipe) Close() error {
+	select {
+	case <-l.once:
+	default:
+		close(l.once)
+	}
+	return nil
+}
+
+func (l *listenerPipe) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+func NewListenerPipe() (net.Listener, net.Conn, error) {
+	srv, cli := net.Pipe()
+	l := &listenerPipe{
+		ch:   make(chan net.Conn, 1),
+		once: make(chan struct{}),
+	}
+	l.ch <- srv
+	return l, cli, nil
+}
+```
+
+`ch` 的容量是 1，构造函数在返回前就把服务端那条连接放进去，`Accept` 随后取走即可。`Close` 关闭的是 `once`，并且用 `select` 保证重复关闭不会 panic；`Accept` 同时等 `ch` 和 `once`，因此既能在连接就绪时返回，也能在 listener 关闭后返回错误。`net.Pipe` 本身没有内核缓冲，一次写要等对端读，但 JSON-RPC 本来就是请求—应答模型，服务端按连接顺序处理请求，这里不需要再加缓冲逻辑。
+
+#### 把两端装配起来
+
+远程和本地的区别只留在连接建立这一步。远程用 `jsonrpc.Dial` 连 TCP，本地用 `NewListenerPipe` 得到客户端连接；两条路径最后都调用 `rpc.NewClientFrom`，拿到同一个 `api.Client` 类型。
+
+```go
+// pkg/service/wire.go
+
+func WireLocal(dbg *debugger.Debugger) (api.Client, error) {
+	ln, cli, err := NewListenerPipe()
+	if err != nil {
+		return nil, err
+	}
+
+	server := rpc.NewServer(dbg)
+	go rpc.Accept(server, ln)
+
+	return rpc.NewClientFrom(rpc.NewJSONClient(cli)), nil
+}
+
+func WireRemote(addr string) (api.Client, error) {
+	cli, err := rpc.DialJSONRPC("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return rpc.NewClientFrom(cli), nil
+}
+```
+
+`WireLocal` 里的 `rpc.Accept` 会阻塞在 `Accept` 上，所以放到 goroutine 中运行；`listenerPipe` 只预置一条连接，服务端只会处理这一条连接。`WireRemote` 不创建服务端，只把远程地址交给 `jsonrpc.Dial`。这样，后端进程控制和前端命令展示之间始终隔着 Service 层：本地模式虽然不经过网络，仍然完整经过 JSON 编解码和 RPC 方法调用。
+
 ### 本节小结
 
 本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的代表性的 RPC 接口，换言之我们接下来的任务就是在前后端去实现这些 RPC 接口。
