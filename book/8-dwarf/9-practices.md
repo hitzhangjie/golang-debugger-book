@@ -195,6 +195,8 @@ if err != nil {
 
 寄存器编号 7 在 DWARF 的 x86-64 寄存器表中是 `rsp`，所以这里得到 `CFA = rsp + 8`。`TestFrameFDEForPC` 还验证了按 PC 找到覆盖它的 FDE，以及越界 PC 返回错误。
 
+`CFA = rsp+8` 和 x86-64 的调用约定正好对得上：`.debug_frame` 中函数入口对应的 CFI 规则描述的是 `call` 指令执行完之后的寄存器状态，此时 `rsp` 已经减 8，返回地址也已经压入 `[rsp]`。因此这里的 `rsp` 是 `main.main` 刚入口时的值，`CFA = rsp+8` 回到的是 caller 执行 `call` 之前的 `rsp`，也就是 CFA 所定义的上一帧调用点的栈指针；返回地址本身在 `[rsp]`，即 `CFA-8`。所以 `CFA = rsp+8` 是符合预期的，并不是把返回地址当成了 CFA。8.5.3 在介绍 CFA 时也结合 `call` 压栈解释过这一点，想了解更完整的推导可以回看 8.5.3。
+
 这就是 8.5.3 讲的 CIE/FDE 和状态机在代码里的落脚点：`ParseFrame` 读完所有 FDE 的规则变化后，`CFAForPC` 只需要找到覆盖 PC 的 FDE，再取 `loc <= PC` 的最近一条规则。第 9 章的栈回溯会用这个 CFA 加上栈内存布局，逐帧找返回地址。
 
 ### 综合走读：从 ELF 到源码和 CFA
@@ -233,5 +235,9 @@ PASS
 | 行号表 | `line_test.go` | 8.5.2 |
 | CFI | `frame_test.go` | 8.5.3 |
 | 综合链路 | `walkthrough_test.go` | 8.9 |
+
+### 本节小结
+
+本节用 `_fixtures/loop` 把前面几节的解析能力串了一遍：`openLoop` 从 ELF 拿到 `*dwarf.Data`；`Reader` 负责定位类型、变量和函数；`OpContext` 和 `Loclist` 处理位置表达式与位置列表；`ParseLine`/`LineForPC` 把 PC 映射到源码行；`ParseFrame`/`CFAForPC` 把 PC 映射到 CFA 规则。最后的 `TestDWARFWalkthrough` 把这些步骤合成一条从 ELF 到 DIE、再到源码位置和 CFA 的链路。读这些测试时，重点不在某个具体地址或行号，而在每一层的输入、输出，以及标准库和 `pkg/dwarf` 的分工。
 
 这些实验是第9章符号层后续会真正调用的 API 的最小验证。下一章会在这个解析层之上，继续接入目标进程、寄存器、内存和调试命令。
