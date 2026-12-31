@@ -225,6 +225,139 @@ godbg通过exec或debug启动tracee时，两者的0、1、2号fd默认都指向�
 
 把调试会话保存、还原，以及用脚本把完整调试过程复现出来，是对显式命令输入的有益补充，也是命令行调试器在交互层可以继续扩展的方向。本章配套实现 godbgv2 以核心调试能力为主，这类脚本化交互适合作为扩展方向来理解。
 
+### 示例代码
+
+UI 层的命令树和交互循环在实现指令级调试器时就已经搭好，本节不再重复实现某个具体调试命令。下面从 godbgv2 的 `cmd/` 和 `cmd/debug/` 中摘出三段代码，分别对应会话入口、命令组织和输入分发。
+
+#### 启动命令如何进入会话
+
+进程级命令（`exec`、`attach`、`debug`、`core`）启动目标后，统一进入 `startDebugSession`。这里先判断是否以 headless 模式运行；本地调试则把已经装配好的 `api.Client` 交给命令层，创建调试会话，并在退出时注册清理函数。命令层只依赖 `api.Client`，不需要知道后面的服务端装配方式。
+
+```go
+func startDebugSession(cmd *cobra.Command) {
+	if headless, _ := cmd.Flags().GetBool("headless"); headless {
+		listen, _ := cmd.Flags().GetString("listen")
+		if err := ServeHeadless(listen); err != nil {
+			fmt.Fprintf(os.Stderr, "headless serve error: %v\n", err)
+		}
+		return
+	}
+
+	initFile, _ := cmd.Flags().GetString("init")
+
+	debug.Client = Client
+	debug.CurrentSession = debug.NewDebugSession().AtExit(debug.Cleanup)
+	if initFile != "" {
+		debug.CurrentSession.SetInitFile(initFile)
+	}
+	debug.CurrentSession.Start()
+}
+```
+
+`Client` 是上层进程入口装配好的接口值。本地调试时它背后是进程内 RPC 客户端，远程调试时是连接 headless 服务端的 RPC 客户端；对 `startDebugSession` 和下面的调试命令来说，两者的类型都是 `api.Client`。`AtExit(debug.Cleanup)` 把会话善后挂到统一出口，避免每个启动命令各写一遍。
+
+#### 会话命令树与分组
+
+启动调试的命令注册在 `rootCmd` 上，进入会话后执行的命令注册在另一棵 `debugRootCmd` 上。`DebugSession.root` 指向后者，输入循环每次拿到的就是这棵树。
+
+```go
+var debugRootCmd = &cobra.Command{
+	Use:   "help [command]",
+	Short: descShort,
+}
+
+var clearCmd = &cobra.Command{
+	Use:   "clear -n <id>",
+	Short: "移除指定编号的断点",
+	Long:  `移除指定编号的断点，并还原断点处的原始指令`,
+	Annotations: map[string]string{
+		cmdGroupAnnotation: cmdGroupBreakpoints,
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		id, err := cmd.Flags().GetUint64("n")
+		if err != nil {
+			return err
+		}
+
+		bp, err := Client.ClearBreakpoint(id)
+		if err != nil {
+			return fmt.Errorf("移除断点失败: %v", err)
+		}
+
+		fmt.Printf("breakpoint %d at %#x cleared\n", bp.ID, bp.Addr)
+		return nil
+	},
+}
+
+func init() {
+	debugRootCmd.AddCommand(clearCmd)
+
+	clearCmd.Flags().Uint64P("n", "n", 1, "断点编号")
+}
+```
+
+每条会话命令在声明时带一个 `Annotations` 项，标注自己属于 `breaks`、`source`、`execute`、`info` 还是 `other`。`help` 的实现按这些标注把命令归到不同分组；`Short`、`Long`、`Aliases` 和 flag 的用法说明则由 cobra 统一生成。命令自身只负责参数校验、调用 `Client` 和展示结果，不直接接触目标进程。
+
+#### 输入循环
+
+会话启动后，`DebugSession.Start` 用 `liner` 读取输入。`liner` 负责提示符、历史记录和补全；会话自己维护 `last`，用户直接回车时重复执行上一条命令。读到一行后，交给 `execute` 复用同一棵 cobra 命令树解析和分发。
+
+```go
+func (s *DebugSession) Start() {
+	defer func() {
+		for idx := len(s.defers) - 1; idx >= 0; idx-- {
+			s.defers[idx]()
+		}
+	}()
+
+	if s.initFile != "" {
+		if err := s.replay(s.initFile); err != nil {
+			fmt.Fprintf(os.Stderr, "replay init file %s error: %v\n", s.initFile, err)
+		}
+		return
+	}
+
+	s.liner = liner.NewLiner()
+	s.liner.SetCompleter(completer)
+	s.liner.SetTabCompletionStyle(liner.TabPrints)
+	defer s.liner.Close()
+
+	for {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+
+		txt, err := s.liner.Prompt(s.prefix)
+		if err != nil {
+			panic(err)
+		}
+
+		txt = strings.TrimSpace(txt)
+		if len(txt) != 0 {
+			s.last = txt
+			s.liner.AppendHistory(txt)
+		} else {
+			txt = s.last
+		}
+
+		_ = s.execute(txt)
+	}
+}
+
+func (s *DebugSession) execute(line string) error {
+	s.root.SetArgs(strings.Split(line, " "))
+	cmd, err := s.root.ExecuteC()
+	if cmd != nil {
+		resetFlags(cmd)
+	}
+	return err
+}
+```
+
+`execute` 每次把一行输入拆成参数交给 cobra，再复用同一个命令树。pflag 不会在两次 `Parse` 之间自动复位，所以执行后要调用 `resetFlags`，否则上一条命令写过的 flag 会留给下一条命令。这个细节保证了交互输入和批量回放都从同一份默认 flag 状态开始。
+
 ### 本节小结
 
 本节简要介绍了调试器前端UI层的一些设计，包括命令行调试界面、调试命令管理、用户交互管理，以及脚本化交互与会话复用这一扩展方向，在后面的实现部分我们将进一步结合源码来展开。
