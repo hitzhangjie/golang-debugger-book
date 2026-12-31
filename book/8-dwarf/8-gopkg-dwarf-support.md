@@ -2,7 +2,7 @@
 
 8.7 用标准库读了一遍 DWARF：`debug/dwarf` 能读 `.debug_info`、`.debug_line`，但对 `.debug_frame`、`.debug_loc`、位置表达式、类型语义等能力覆盖不完整。到了写符号级调试器时，我们会反复遇到这些缺口：要按名字查函数和变量、要把 `DW_AT_location` 求值成地址、要从 PC 反查源码行、要根据 CFI 展开调用栈。
 
-这一节不再罗列生态里的第三方实现，而是直接看 godbgv2 自己怎么解决这些缺口：`pkg/dwarf` 在标准库之上补了哪些层，各文件负责什么，核心数据结构之间是什么关系，以及为什么只做“够用的教学子集”。delve 的 `pkg/dwarf` 只作为设计参考和语义对照，godbgv2 不直接依赖它，也不整包复制它的代码。
+这一节直接看 godbgv2 自己怎么解决这些缺口：`pkg/dwarf` 在标准库之上补了哪些层，各文件负责什么，核心数据结构之间是什么关系。实现上以 DWARF v4 标准章节为依据；设计时也参考过 Go 生态里已有的 DWARF 实现思路，但 godbgv2 不依赖第三方 DWARF 库。
 
 ### 为什么还要自研
 
@@ -11,7 +11,7 @@
 - ELF 文件、节区（`.debug_info`、`.debug_line`、`.debug_frame` 等）的打开与读取仍然用 `debug/elf`，但这一步发生在 `pkg/proc` 和测试里；`pkg/dwarf` 生产代码本身只 import `debug/dwarf`；
 - `.debug_info` 中的编译单元、DIE 流、缩写表、属性原始值解码仍然用 `debug/dwarf.Data` 和 `debug/dwarf.Reader`；
 - godbgv2 自研的是标准库没有提供、或者只提供了半套的“语义层”和独立解析器：
-  - 按名字/地址查找 DIE，并把 DIE 解析成教学用的类型模型；
+  - 按名字/地址查找 DIE，并把 DIE 解析成类型模型；
   - `DW_OP_*` 位置表达式求值和 `.debug_loc` 位置列表解析；
   - `.debug_line` 行号表状态机，以及 PC↔源码行双向转换；
   - `.debug_frame` 的 CFI/CFA 规则解析；
@@ -71,16 +71,14 @@ pkgdwarf --> stddwarf : Data / Entry / Reader
 |---|---|---|
 | `doc.go` | 包说明、DWARF v4 章节索引和净室声明 | `ch8.4.1` 起 |
 | `reader.go` | `Reader`：编译单元、函数、变量、类型查询；DIE 遍历和地址范围判断 | `ch8.4.1` / `ch8.4.3` |
-| `type.go` | 教学用类型模型：`Type`、`BasicType`、`PointerType`、`StructType`、`ArrayType` | `ch8.4.1` |
+| `type.go` | 类型模型：`Type`、`BasicType`、`PointerType`、`StructType`、`ArrayType` | `ch8.4.1` |
 | `op.go` / `opcodes.go` | `DW_OP_*` 栈机求值，`OpContext`，操作码名称 | `ch8.4.2` |
 | `loclist.go` | `.debug_loc` 位置列表解析与按 PC 查条目 | `ch8.4.2` |
 | `leb128.go` | ULEB128/SLEB128 编解码 | `ch8.4.4` |
 | `section.go` | `.debug_aranges` 解析，SHF_COMPRESSED/`.zdebug` 解压 | `ch8.5.1` / `ch8.5.6` |
-| `line.go` | `.debug_line` 行号表状态机，`LineForPC`；`LineToPC` 是后续 `ch9.2.12` 追加的 | `ch8.5.2` |
+| `line.go` | `.debug_line` 行号表状态机，`LineForPC`/`LineToPC` 查询 | `ch8.5.2` 起 |
 | `frame.go` | `.debug_frame` CFI 状态机，`FDE`/`CfaRule`/`FrameTable` | `ch8.5.3` |
 | `ranges.go` | `.debug_ranges` 地址区间解析（`RangesEntry`/`ParseRangesAt`），后续第9章使用 | `ch9.2.23` |
-
-表中的 tag 是文件或核心能力的首次引入版本；当前 master 后来还补了：`TypeFromDIE` 环检测（`ch9.2.03`）、`LineToPC`（`ch9.2.12`）、`.debug_ranges` 地址区间解析（`ch9.2.23`）、`TypeEntries`/`FunctionVariables`/`StructFieldOffsets`/`GlobalVariablesInPC`（`ch9.2.30`）。本书第8章重点对应 `ch8.*`，第9章再按需展开这些后续能力。
 
 测试文件和实现放在同一个包里：`reader_test.go`、`op_test.go`、`loclist_test.go`、`leb128_test.go`、`section_test.go`、`section_compress_test.go`、`line_test.go`、`frame_test.go`，以及端到端走读示例 `walkthrough_test.go`。后面 8.9 会直接使用这些测试和示例。
 
@@ -173,7 +171,7 @@ OpContext *-- Piece
 几个关键关系：
 
 - `Reader` 包着标准库解析出的 `*stddwarf.Data`。进入 `Reader` 的入口是 `NewReader`，它只负责“在 DIE 树上做语义查询”，不负责 ELF 读取；
-- `Type` 是 godbgv2 自己定义的教学类型模型，不是标准库的 `dwarf.Type`。它只保留基本类型、指针、结构体、数组四种；`TypeFromDIE` 通过 `DW_AT_type` 引用的 DIE offset 递归解析；当前 master 已加 `seen` 集合做环检测（`ch9.2.03` 后补，`ch8.4.1` 初版没有）；
+- `Type` 是 godbgv2 自定义的类型模型，包含基本类型、指针、结构体、数组四种；`TypeFromDIE` 通过 `DW_AT_type` 引用的 DIE offset 递归解析，并用 `seen` 集合跟踪已访问的 DIE，避免自引用类型造成无限递归；
 - `LineTable`、`FrameTable`、`Loclist` 都是由原始 `.debug_*` 节字节解析出来的表，查询时不再访问 ELF；
 - `OpContext` 是位置表达式的求值上下文。表达式本身是静态的，但求值需要运行时寄存器、内存和 CFA，这些由第9章的 `pkg/proc` 准备好后传进来。
 
@@ -190,26 +188,18 @@ OpContext *-- Piece
 
 这条分工线就是第8章和第9章的边界：第8章解释“DWARF 如何被读成表/类型/表达式”，第9章解释“调试器如何用这些表实现命令”。
 
-### 设计取舍
+### 实现范围与设计取舍
 
-godbgv2 的 `pkg/dwarf` 是一个**教学用的读取实现**，不是要替代全套 DWARF 标准库：
+godbgv2 的 `pkg/dwarf` 围绕本书示例和第9章调试器的需要组织：
 
-- 只做读，不生成 DWARF（生成过程在 8.6 已经讲完，代码在 Go 编译器中）；
-- 类型模型限制在 `BasicType`/`PointerType`/`StructType`/`ArrayType`；环检测和字段偏移解析是后续 master 补上的（`ch9.2.03`/`ch9.2.30`），足以支撑 `print`/`ptype` 等命令；
-- 位置表达式覆盖常用 `DW_OP_*` 指令，并用 `Pieces` 记录 `DW_OP_piece` 片段；不追求实现标准里的全部操作码；
-- CFI 解析目前围绕 CFA 规则（`CfaRule`）和 FDE 展开，主要用于调用栈展开，不实现完整的寄存器恢复规则；
-- `.debug_aranges` 有独立解析器，但 Go 二进制通常没有这个节，Go 运行时和 `debug/gosym` 更多使用 pclntab；
-- 压缩节解压函数用于处理原始 section 字节；在正常 ELF 读取路径中，`debug/elf.Section.Data()` 已经会处理 `SHF_COMPRESSED`/`.zdebug`，所以调用方不需要重复解压。
+- 负责读取，不负责生成 DWARF（生成过程在 8.6 已经讲完，代码在 Go 编译器中）；
+- 类型模型覆盖 `BasicType`/`PointerType`/`StructType`/`ArrayType`，支持字段偏移解析与环检测，服务 `print`/`ptype` 等命令；
+- 位置表达式覆盖常用 `DW_OP_*` 指令，并用 `Pieces` 记录 `DW_OP_piece` 片段；
+- CFI 解析围绕 `CfaRule` 和 FDE 展开，直接服务调用栈展开；
+- `.debug_aranges` 有独立解析器，但 Go 二进制通常没有这个节，Go 运行时和 `debug/gosym` 更多使用 `pclntab`；
+- 压缩节解压辅助函数用于处理原始 section 字节；在正常 ELF 读取路径中，`debug/elf.Section.Data()` 已经会处理 `SHF_COMPRESSED`/`.zdebug`，调用方不需要重复解压。
 
-### 与 delve 的关系
-
-delve 的 `pkg/dwarf` 是一个更完整、经过长期打磨的实现，它在标准库 DIE 流之上实现了类型、位置表达式、行号表、CFI 等语义层，对理解 Go DWARF 读写很有参考价值。godbgv2 不依赖它，也不整包复用：
-
-- 设计上参考了“按 DWARF 概念拆职责”的方式；
-- 实现上以 DWARF v4 标准章节为依据，在每个文件头写清楚依据的章节；
-- 只实现第8章/第9章真正需要的 API，保持代码量和阅读负担可控。
-
-这一取舍和 `pkg/dwarf/doc.go` 里的净室声明一致：可以对照语义、验证结果，但不把第三方实现直接搬进 godbgv2。
+godbgv2 的 `pkg/dwarf` 按 DWARF 标准自研，设计时参考过 Go 生态里已有实现的思路，但代码不依赖也不复制第三方 DWARF 库。阅读本章时，重点看它如何把 DWARF 概念映射成 Go 代码；如果要在自己的项目里处理全部 DWARF 特性，可以直接使用标准库 `debug/dwarf` 或成熟的开源实现。
 
 ### 本节小结
 
