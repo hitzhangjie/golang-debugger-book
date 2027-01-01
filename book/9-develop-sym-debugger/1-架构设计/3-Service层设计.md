@@ -164,6 +164,173 @@ type Client interface {
 
 您可能会略感惊讶，怎么需要这么多接口？如果我们是做个玩具，那它会相对来说比较简单，要实现的接口也会比较少。但如果我们是做个达到可用水准的工具，肯定就没那么简单了。上述接口还只是我们示例工程 godbgv2 为了演示最核心的调试能力所必须支持的接口。如果要实现 delve 那样更加完备的调试能力，需要扩展支持的能力就更多了。
 
+### 示例代码
+
+`api.Client` 接口描述了调试器前后端都要实现的 RPC 方法，该接口的完整定义详见 godbgv2 tag `ch9.1.3`。下面结合源码介绍调试器前端发起一个调试动作时，调试请求是如何从前端发往后端的，也就是 JSON-RPC over network、JSON-RPC over pipe 的实现，相关代码见 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`（远程服务端监听装配见 `main.go`）。本节先不关注后端对特定调试请求的处理逻辑。
+
+#### JSON-RPC over network 与 JSON-RPC over pipe
+
+远程调试和本地调试共用同一套基于 Go 标准库 `net/rpc/jsonrpc` 的 RPC 服务与编解码，这部分实现位于 `pkg/service/rpc`，差异只在底层连接如何建立。调试器前端通过 `api.Client` 发起调用，调试器后端在连接建立后接收请求并提供服务。两种传输方式最终都把前端包装成同一个 `api.Client`，后端也继续复用同一套 JSON-RPC 服务逻辑。
+
+远程调试走 JSON-RPC over network，基于标准库的 TCP 监听与拨号。调试器后端在 `main.go` 的 `ServeHeadless` 中通过 `net.Listen("tcp", listenAddr)` 创建 `net.Listener`，再交给 `rpc.Accept(rpc.NewServer(dbg), ln)` 接收连接，随后由 `ServeConn` 使用 `jsonrpc.NewServerCodec` 提供服务。调试器前端则在 `WireRemote` 中通过 `rpc.DialJSONRPC("tcp", addr)` 连接服务端，这个函数封装的是标准库 `jsonrpc.Dial`，连接成功后再用 `rpc.NewClientFrom` 包装成 `api.Client`。
+
+```go
+// main.go
+
+cmd.ServeHeadless = func(listenAddr string) error {
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("godbg headless server listening on %s\n", ln.Addr())
+	rpc.Accept(rpc.NewServer(dbg), ln)
+	return nil
+}
+```
+
+```go
+// pkg/service/rpc/codec.go
+
+func NewJSONClient(conn io.ReadWriteCloser) *rpc.Client {
+	return jsonrpc.NewClient(conn)
+}
+
+func DialJSONRPC(network, address string) (*rpc.Client, error) {
+	return jsonrpc.Dial(network, address)
+}
+
+func ServeConn(server *rpc.Server, conn io.ReadWriteCloser) {
+	server.ServeCodec(jsonrpc.NewServerCodec(conn))
+}
+
+func Accept(server *rpc.Server, ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			log.Print("rpc.Serve: accept:", err.Error())
+			return
+		}
+		go ServeConn(server, conn)
+	}
+}
+```
+
+本地调试走 JSON-RPC over pipe。`WireLocal` 基于封装了 `net.Pipe()` 的 `listenerPipe`，也就是前文所说的 `preConnectedListener`。`NewListenerPipe()` 创建进程内管道，返回实现 `net.Listener` 的 `ln` 和客户端一端连接 `cli`。调试器后端同样通过 `rpc.Accept(rpc.NewServer(dbg), ln)` 在后台 goroutine 中接收这条预建连接，从而复用远程模式的整套服务端逻辑。调试器前端直接拿另一端 `cli`，经 `rpc.NewJSONClient(cli)` 和 `rpc.NewClientFrom` 包装成 `api.Client`。
+
+```go
+// pkg/service/wire.go
+
+func WireLocal(dbg *debugger.Debugger) (api.Client, error) {
+	ln, cli, err := NewListenerPipe()
+	if err != nil {
+		return nil, err
+	}
+
+	server := rpc.NewServer(dbg)
+	go rpc.Accept(server, ln)
+
+	return rpc.NewClientFrom(rpc.NewJSONClient(cli)), nil
+}
+
+func WireRemote(addr string) (api.Client, error) {
+	cli, err := rpc.DialJSONRPC("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	return rpc.NewClientFrom(cli), nil
+}
+```
+
+#### listenerPipe 的设计
+
+`net.Pipe()` 会直接返回两条已经连好的 `net.Conn`，中间没有 `Accept` 过程。`listenerPipe` 把服务端一端连接预置进 channel，再由 `Accept` 取出并返回，从而适配 `net.Listener` 接口，让本地调试也能无缝接入 `rpc.Accept`。
+
+```go
+// pkg/service/listenerpipe.go
+
+type listenerPipe struct {
+	ch   chan net.Conn
+	once chan struct{}
+}
+
+func (l *listenerPipe) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.ch:
+		return c, nil
+	case <-l.once:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *listenerPipe) Close() error {
+	select {
+	case <-l.once:
+	default:
+		close(l.once)
+	}
+	return nil
+}
+
+func (l *listenerPipe) Addr() net.Addr { return pipeAddr{} }
+
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
+
+func NewListenerPipe() (net.Listener, net.Conn, error) {
+	srv, cli := net.Pipe()
+	l := &listenerPipe{
+		ch:   make(chan net.Conn, 1),
+		once: make(chan struct{}),
+	}
+	l.ch <- srv
+	return l, cli, nil
+}
+```
+
+#### 前端与后端的 RPC 桩代码
+
+连接就绪之后，调试请求由两端的 RPC 桩代码来传递。以 `Continue` 为例，先看调试器前端的客户端桩代码。`pkg/service/rpc/client.go` 中的 `Client.Continue` 会通过 `c.c.Call("Debugger.Continue", ...)` 向后端发起请求。
+
+```go
+// pkg/service/rpc/client.go
+
+func (c *Client) Continue() (*api.StopInfo, error) {
+	var reply ContinueReply
+	err := c.c.Call("Debugger.Continue", &ContinueArgs{}, &reply)
+	return reply.Stop, err
+}
+```
+
+再看调试器后端的服务端注册与桩代码。`pkg/service/rpc/server.go` 中的 `NewServer` 通过 `RegisterName("Debugger", ...)` 注册服务；收到 `Continue` 请求后，`serverImpl.Continue` 会把它转发给 `debugger.Debugger` 处理。后端具体的调试逻辑本节不展开。前端桩代码负责把调试动作以 RPC 请求发给后端，后端桩代码负责把请求转交给 `debugger.Debugger`，前后端由此通过 Service 层解耦。
+
+```go
+// pkg/service/rpc/server.go
+
+type ContinueArgs struct{}
+
+type ContinueReply struct{ Stop *api.StopInfo }
+
+type serverImpl struct {
+	dbg *debugger.Debugger
+}
+
+func NewServer(dbg *debugger.Debugger) *rpc.Server {
+	s := rpc.NewServer()
+	if err := s.RegisterName("Debugger", &serverImpl{dbg: dbg}); err != nil {
+		panic(err)
+	}
+	return s
+}
+
+func (s *serverImpl) Continue(args *ContinueArgs, reply *ContinueReply) error {
+	stop, err := s.dbg.Continue()
+	reply.Stop = stop
+	return err
+}
+```
+
 ### 本节小结
 
 本节介绍了调试器前后端分离式架构下 Service 层的设计，包括了远程调试、本地调试时的设计说明，最后也给出了我们要支持的代表性的 RPC 接口，换言之我们接下来的任务就是在前后端去实现这些 RPC 接口。
