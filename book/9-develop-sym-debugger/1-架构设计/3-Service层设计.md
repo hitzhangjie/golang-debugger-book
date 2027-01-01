@@ -166,13 +166,13 @@ type Client interface {
 
 ### 示例代码
 
-`api.Client` 接口描述了调试器前后端都要实现的 RPC 方法，该接口的完整定义详见 godbgv2 tag `ch9.1.3`。下面我们结合源码介绍前端发起一个调试动作时，调试请求是如何从前端发往后端的，也就是 JSON-RPC over network 和 JSON-RPC over pipe 的实现，相关代码位于 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`。本节先不关注后端对特定调试请求的处理逻辑。
+`api.Client` 接口描述了调试器前后端都要实现的 RPC 方法，该接口的完整定义详见 godbgv2 的 tag `ch9.1.3`。下面我们结合源码介绍客户端发起一个调试动作时，调试请求是如何从前端发往后端的，也就是 JSON-RPC over network 和 JSON-RPC over pipe 的实现，这部分代码详见 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`。本节先不关注后端对特定调试请求的处理逻辑。
 
 #### JSON-RPC over network 与 JSON-RPC over pipe
 
 远程调试和本地调试共用同一套 JSON-RPC 服务端与客户端。调试器前端对应 RPC 客户端，调试器后端对应 RPC 服务端。前端的命令层只依赖 `api.Client` 发起调用，后端收到请求后再转交给 `debugger.Debugger` 处理。两种模式的差别，主要在于前后端之间的连接是走网络还是走管道。
 
-JSON-RPC over network 直接基于 Go 标准库 `net/rpc` 和 `net/rpc/jsonrpc`。调试器后端在 TCP listener 上通过 `rpc.NewServer` 创建服务，再经 `rpc.Accept` 和 `ServeConn` 提供 JSON-RPC 服务；调试器前端通过 `rpc.DialJSONRPC` 连接远端地址，并封装为 `api.Client`。
+JSON-RPC over network 直接基于 Go 标准库 `net/rpc`、`net/rpc/jsonrpc` 与 TCP 连接。调试器后端在 TCP listener 上通过 `rpc.NewServer` 创建服务，再经 `rpc.Accept` 和 `ServeConn` 提供 JSON-RPC 服务；调试器前端通过 `WireRemote` 调用 `rpc.DialJSONRPC` 连接远端地址，并封装为 `api.Client`。
 
 ```go
 // pkg/service/rpc/codec.go
@@ -182,7 +182,7 @@ func ServeConn(server *rpc.Server, conn io.ReadWriteCloser) {
 }
 ```
 
-JSON-RPC over pipe 复用同一套 JSON-RPC 服务端与客户端，只是把底层传输换成了封装好的 `listenerPipe`，也就是前文所说的 `preConnectedListener`。`WireLocal` 把后端服务和前端客户端装配到同一进程内：后端通过 `rpc.Accept` 接收管道上的连接，前端则基于另一端连接得到 `api.Client`。
+JSON-RPC over pipe 基于封装的 `listenerPipe`，也就是前文提到的 `preConnectedListener`，把 `net.Pipe()` 适配成 `net.Listener`，从而让本地调试复用同一套 JSON-RPC 服务端与客户端。`WireLocal` 把后端服务和前端客户端装配到同一进程内：后端通过 `rpc.Accept` 接收管道上的连接，前端则基于另一端连接得到 `api.Client`。
 
 ```go
 // pkg/service/wire.go
@@ -258,11 +258,11 @@ func NewListenerPipe() (net.Listener, net.Conn, error) {
 }
 ```
 
-`NewListenerPipe` 把管道的一端预置给后端，另一端交给前端。本地调试虽然走的是管道，后续的 JSON-RPC 处理与远程调试保持一致。
+`NewListenerPipe` 把管道的一端预置给后端，另一端交给前端。本地调试走的是管道，后续的 JSON-RPC 处理与远程调试保持一致。
 
 #### 前端与后端的 RPC 桩代码
 
-连接就绪之后，调试请求由两端的 RPC 桩代码来传递。以 `Continue` 为例，前端侧的 RPC 桩代码会向后端发起 `Debugger.Continue` 请求：
+连接就绪之后，调试请求由两端的 RPC 桩代码来传递。以 `Continue` 为例，前端（客户端）侧的 RPC 桩代码会向后端（服务端）发起 `Debugger.Continue` 请求：
 
 ```go
 // pkg/service/rpc/client.go
