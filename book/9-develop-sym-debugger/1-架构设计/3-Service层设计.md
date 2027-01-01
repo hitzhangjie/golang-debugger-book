@@ -166,22 +166,24 @@ type Client interface {
 
 ### 示例代码
 
-`api.Client` 接口描述了调试器前后端都要实现的 RPC 方法，该接口的完整定义详见 godbgv2 的 tag `ch9.1.3`。下面我们结合源码介绍前端发起一个调试动作时，调试请求是如何从前端发往后端的，也就是 JSON-RPC over network 和 JSON-RPC over pipe 的实现，相关代码位于 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`。本节先不关注后端对特定调试请求的处理逻辑。
+`api.Client` 接口描述了调试器前后端都要实现的 RPC 方法，该接口的完整定义详见 godbgv2 tag `ch9.1.3`。下面我们结合源码介绍下，客户端发起一个调试动作时调试请求是如何从前端发往后端的，也就是 JSON-RPC over network、JSON-RPC over pipe 的实现，这部分代码详见 `pkg/service/rpc`、`pkg/service/listenerpipe.go` 和 `pkg/service/wire.go`。本节先不关注后端对特定调试请求的处理逻辑。
 
 #### JSON-RPC over network 与 JSON-RPC over pipe
 
-远程调试和本地调试共用同一套基于标准库 `net/rpc/jsonrpc` 的服务注册与编解码。调试器后端经 `rpc.NewServer` 注册 `Debugger` 服务，再经 `rpc.Accept` 和 `ServeConn` 在任意 `net.Listener` 上以 JSON-RPC 处理连接；调试器前端则经 `rpc.Client` 上的桩代码发起调用。两种模式的差别，主要在于前后端之间的连接是走网络还是走管道。
+远程调试和本地调试共用同一套 JSON-RPC 服务端与客户端实现，区别只在底层连接怎么建立、怎么监听。调试器前端对应 RPC 客户端，调试器后端对应 RPC 服务端。前端的命令层只依赖 `api.Client` 发起调用，后端收到请求后再转交给 `debugger.Debugger` 处理。
+
+JSON-RPC over network 基于 Go 标准库 `net/rpc/jsonrpc` 与 TCP 实现。调试器前端通过 `WireRemote` 调用 `rpc.DialJSONRPC("tcp", addr)` 连接远端服务，并封装为 `api.Client`。调试器后端在 headless 模式下通过 `net.Listen("tcp", listenAddr)` 监听端口，再调用 `rpc.Accept(rpc.NewServer(dbg), ln)` 接收连接并以 JSON-RPC 提供服务。`rpc.Accept` 内部对每条连接调用 `ServeConn`，并使用 `jsonrpc.NewServerCodec` 做编解码。
+
+```go
+// main.go
+
+ln, err := net.Listen("tcp", listenAddr)
+// ...
+rpc.Accept(rpc.NewServer(dbg), ln)
+```
 
 ```go
 // pkg/service/rpc/codec.go
-
-func NewJSONClient(conn io.ReadWriteCloser) *rpc.Client {
-	return jsonrpc.NewClient(conn)
-}
-
-func DialJSONRPC(network, address string) (*rpc.Client, error) {
-	return jsonrpc.Dial(network, address)
-}
 
 func ServeConn(server *rpc.Server, conn io.ReadWriteCloser) {
 	server.ServeCodec(jsonrpc.NewServerCodec(conn))
@@ -199,9 +201,7 @@ func Accept(server *rpc.Server, ln net.Listener) {
 }
 ```
 
-JSON-RPC over network 基于 Go 标准库实现。调试器后端在 TCP `net.Listener` 上调用 `rpc.Accept(server, ln)` 监听并提供 JSON-RPC 服务；调试器前端通过 `WireRemote` 调用 `rpc.DialJSONRPC("tcp", addr)` 连接远端，再经 `rpc.NewClientFrom` 得到 `api.Client`。
-
-JSON-RPC over pipe 同样复用后端的 `rpc.NewServer` 与 `rpc.Accept`，以及前端的 `rpc.NewJSONClient` 与 `rpc.NewClientFrom`。差别只在于 `WireLocal` 会调用封装好的 `NewListenerPipe()`，用 `listenerPipe`（也就是前文所说的 `preConnectedListener`）把进程内的 `net.Pipe()` 适配成 `net.Listener`，再把服务端一端交给 `rpc.Accept`，把客户端一端交给前端 RPC 客户端。
+JSON-RPC over pipe 用于本地调试。调试器前端和调试器后端运行在同一进程内，通过 `WireLocal` 完成装配：由 `NewListenerPipe()` 创建管道两端，后端在 goroutine 中通过 `rpc.Accept(server, ln)` 监听，前端通过 `rpc.NewJSONClient(cli)` 连接另一端，并封装为 `api.Client`。
 
 ```go
 // pkg/service/wire.go
@@ -227,11 +227,7 @@ func WireRemote(addr string) (api.Client, error) {
 }
 ```
 
-从装配代码可以看到，`WireRemote` 负责让前端连上远端已经在提供服务的调试器后端，`WireLocal` 则在本地同时准备好后端服务和前端客户端。无论走网络还是走管道，前端最终拿到的都是同一个 `api.Client` 接口。
-
-#### listenerPipe 的设计
-
-`net.Pipe()` 直接返回一对已经连通的连接，缺少 `Accept` 过程。因此 godbgv2 用 `listenerPipe` 把服务端这一端的连接包装成 `net.Listener`，也就是前文所说的 `preConnectedListener`。这样本地调试仍然可以通过 `Accept` 拿到连接，并复用统一的 JSON-RPC 服务端逻辑。
+`listenerPipe` 就是前文所说的 `preConnectedListener`。`net.Pipe()` 会直接给出已经连通的一对 `net.Conn`，中间没有 `Accept` 过程，因此需要用 `listenerPipe` 封装出 `net.Listener`，并预先放入服务端一端的连接。这样本地调试就能够直接复用后端的 `rpc.Accept` 流程。
 
 ```go
 // pkg/service/listenerpipe.go
@@ -277,11 +273,11 @@ func NewListenerPipe() (net.Listener, net.Conn, error) {
 }
 ```
 
-`NewListenerPipe` 把管道的一端预置给后端，另一端交给前端。本地调试走的是管道，后续的 JSON-RPC 处理与远程调试保持一致。
+无论走网络还是走管道，前端最终拿到的都是同一个 `api.Client` 接口，后端也继续通过同一套 JSON-RPC 服务处理请求。
 
 #### 前端与后端的 RPC 桩代码
 
-连接就绪之后，调试请求由两端的 RPC 桩代码来传递。以 `Continue` 为例，前端侧的 RPC 桩代码负责向后端发起 `Debugger.Continue` 调用：
+连接就绪之后，调试请求由两端的 RPC 桩代码来传递。以 `Continue` 为例，先看调试器前端：前端侧的 RPC 桩代码会通过 `c.c.Call("Debugger.Continue", ...)` 向后端发起请求。
 
 ```go
 // pkg/service/rpc/client.go
@@ -293,7 +289,7 @@ func (c *Client) Continue() (*api.StopInfo, error) {
 }
 ```
 
-后端侧注册名为 `Debugger` 的服务，收到请求后将处理转发给 `debugger.Debugger`。因此前端调用时使用的完整方法名是 `Debugger.Continue`，具体的继续执行逻辑由后端完成。
+再看调试器后端。`NewServer` 把服务名注册为 `Debugger`，后端收到 `Debugger.Continue` 请求后，由 `serverImpl.Continue` 转交给 `debugger.Debugger` 执行。具体的调试逻辑本节不展开。
 
 ```go
 // pkg/service/rpc/server.go
